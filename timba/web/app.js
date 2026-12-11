@@ -227,9 +227,9 @@ async function loadRuntime(current) {
     if (!applies()) return;
     if (typeof runtime?.available !== "boolean") throw new Error("Estado de ejecución inválido");
     current.runtime = runtime;
-  } catch (error) {
+  } catch {
     if (!applies()) return;
-    current.runtime = { available: false, message: errorText(error, "No se pudo consultar el motor de ejecución. Puedes guardar solicitudes.") };
+    current.runtime = { available: false, message: "No se pudo consultar el motor de ejecución. Vuelve a intentarlo." };
   } finally {
     if (applies()) {
       ui("reload-runtime").disabled = false;
@@ -249,9 +249,17 @@ function reflectRuntime(runtime) {
   ui("runtime-indicator").dataset.state = state;
   ui("runtime-message").dataset.state = state;
   text("runtime-label", known ? (available ? "Motor disponible" : "Motor no disponible") : "Consultando motor");
-  text("runtime-message", known
-    ? (runtime.message || (available ? "Motor listo para recibir una solicitud." : "Motor no disponible. Puedes guardar solicitudes."))
-    : "Consultando la disponibilidad del motor de ejecución…");
+  let message = "Consultando la disponibilidad del motor de ejecución…";
+  if (known) {
+    message = runtime.message || (available ? "Motor listo para recibir una solicitud." : "Motor no disponible.");
+    if (!available) {
+      message += " Puedes guardar la solicitud.";
+      if (runtime.reason && runtime.reason !== "runtime_unconfigured") {
+        message += " Después de corregirlo, reinicia Timba y consulta de nuevo.";
+      }
+    }
+  }
+  text("runtime-message", message);
   show("reload-runtime", known && !available);
 }
 

@@ -23,7 +23,7 @@ Abre `http://127.0.0.1:8000/`. Guarda la solicitud, revisa los recursos y permis
 
 | Método y ruta | Operación |
 | --- | --- |
-| `GET /runtime` | Indica si el runtime está configurado y lista el catálogo permitido. El parámetro opcional `project_id` muestra recursos autorizados para ese proyecto. |
+| `GET /runtime` | Indica si el runtime pudo cargarse al iniciar Timba, con un diagnóstico si falta algún requisito, y lista el catálogo permitido. El parámetro opcional `project_id` muestra recursos autorizados para ese proyecto. |
 | `GET /projects` | Lista los proyectos recientes de la biblioteca local. |
 | `POST /projects` | Guarda `{"brief":"Describir la aplicación","defer_start":true}` y devuelve el UUID. |
 | `POST /projects/{id}/start` | Verifica las opciones, guarda los permisos bajo ese UUID y solicita la ejecución. |
@@ -96,13 +96,15 @@ En la fábrica configura `SearxngSearchProvider("http://127.0.0.1:8888/search", 
 
 Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el recorrido, las restricciones de red y privacidad mediante fixtures y los flujos HTTP y CLI. Consulta [PROGRESS.md](PROGRESS.md) para ver qué se verificó en esta entrega.
 
-## Composición M05
+## Arranque del runtime local
 
 ```bash
 TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
 ```
 
-Configura en el entorno del proceso los valores siguientes.
+Juan prepara los servicios y el módulo de despliegue. Desde la raíz del repo, activa el entorno Python de [puesta en marcha](#puesta-en-marcha) y ejecuta las pruebas. Confirma que Docker usa el socket rootless local, que la imagen aprobada está presente, que Ollama tiene el modelo local cargado y la nube desactivada, y que SearXNG acepta consultas públicas en JSON. Configura `FREE_ONLY=true`, `MAX_COST_USD=0`, `OLLAMA_BASE_URL=http://127.0.0.1:11434` y `OLLAMA_MODEL=qwen3:1.7b` para el perfil local. Usa un volumen local para `TIMBA_DB` y el módulo de despliegue de Juan disponible en el entorno Python.
+
+Configura las variables siguientes antes de ejecutar el comando de arranque.
 
 | Variable | Valor requerido |
 | --- | --- |
@@ -114,10 +116,15 @@ Configura en el entorno del proceso los valores siguientes.
 | `TIMBA_M05_PUBLIC_TOPICS` | Temas públicos autorizados separados por comas. |
 | `TIMBA_M05_DEPLOYMENT` | `modulo:funcion` de confianza que devuelve `TrustedDeployment`. |
 | `TIMBA_M05_SOURCE_HOSTS` | Lista opcional de hosts públicos exactos separados por comas. |
+| `TIMBA_M05_ANALYST_TIMEOUT_SECONDS` | Plazo de inferencia del Analista, 60 s por defecto. |
+| `TIMBA_M05_RESEARCHER_TIMEOUT_SECONDS` | Plazo para planificar búsquedas, 60 s por defecto. |
+| `TIMBA_M05_ARCHITECT_TIMEOUT_SECONDS` | Plazo de inferencia del Arquitecto local, 180 s por defecto. |
 
-La fábrica verifica presencia de la imagen local y del modelo Ollama configurado. El adaptador solicita JSON local y mantiene el permiso de inferencia externa desactivado. `TrustedDeployment` aporta un ejecutor de OpenCode aislado, una comprobación de precio vigente y pruebas funcionales aprobadas por el operador. OpenCode recibe autorización externa únicamente cuando coincide la ejecución reservada del proyecto público confirmado. El comprobador debe rechazar todo modelo cuyo precio cero no pueda confirmar. Configurar permisos de herramientas en OpenCode complementa el aislamiento del proceso y la restricción de salida de red. [Permisos oficiales de OpenCode](https://opencode.ai/docs/permissions/)
+Los plazos son segundos finitos mayores que cero y de hasta 3600. La fábrica comprueba Docker rootless, la imagen, el modelo Ollama y una consulta SearXNG de hasta cinco segundos con el término público fijo `SearXNG`. El adaptador solicita JSON local y mantiene el permiso de inferencia externa desactivado. `TrustedDeployment` aporta un ejecutor de OpenCode aislado, una comprobación de precio vigente y pruebas funcionales aprobadas por el operador. OpenCode recibe autorización externa únicamente cuando coincide la ejecución reservada del proyecto público confirmado. El comprobador debe rechazar todo modelo cuyo precio cero no pueda confirmar. Configurar permisos de herramientas en OpenCode complementa el aislamiento del proceso y la restricción de salida de red. [Permisos oficiales de OpenCode](https://opencode.ai/docs/permissions/)
 
-Para cada criterio, configura `CriterionProbe` y `ProbeCase` siguiendo el contrato de M05. La aprobación genérica de pytest no genera evidencia por criterio. En esta entrega, los componentes de infraestructura y las sondas se verificaron con pruebas controladas. El recorrido de generación con servicios reales sigue pendiente.
+Abre la interfaz local y consulta la disponibilidad del runtime. Si hay un bloqueo, puedes guardar la solicitud y volver a consultar después de que el operador corrija la causa y reinicie Timba. Con el runtime disponible, selecciona los temas y permisos del proyecto, inicia la ejecución y consulta sus eventos. La entrega muestra los criterios y las comprobaciones. El ZIP se habilita al aprobar el candidato.
+
+Para el primer ATS, vincula `CriterionProbe` y `ProbeCase` al blueprint revisado siguiendo la [guía de aceptación](docs/aceptacion-ats.md). Cada criterio requiere evidencia específica de sus sondas. El recorrido con servicios instalados y el ZIP real quedan pendientes de validar en el equipo de Juan.
 
 ## Skills de Codex
 

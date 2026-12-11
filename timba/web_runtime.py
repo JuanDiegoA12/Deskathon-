@@ -3,7 +3,7 @@
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from importlib import import_module
 from typing import Annotated
 from uuid import UUID
@@ -18,7 +18,7 @@ from .contracts import (
 )
 from .environment import AuthorizedResource, AuthorizedSystem, EnvironmentExplorer, PortableId
 from .public_research import PublicSourceReader
-from .specialized import PrivacyPolicy, Topic, create_specialized_agents
+from .specialized import InferenceTimeouts, PrivacyPolicy, Topic, create_specialized_agents
 
 _SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----"
@@ -29,6 +29,28 @@ _SENSITIVE = re.compile(
     r"|(?:/(?:home|users|etc)/|\b[A-Z]:\\Users\\)[^\s\"']+",
     flags=re.IGNORECASE,
 )
+
+
+class RuntimeAvailabilityError(ValueError):
+    """A startup failure with a fixed message suitable for the local interface."""
+
+    _MESSAGES = {
+        "runtime_unconfigured": "Configura TIMBA_RUNTIME_FACTORY y reinicia Timba.",
+        "runtime_load_failed": "Timba no pudo cargar la configuración del runtime. Revisa el despliegue con el operador.",
+        "deployment_missing": "Configura TIMBA_M05_DEPLOYMENT con los componentes de confianza de Juan.",
+        "deployment_invalid": "Revisa el módulo de despliegue, el ejecutor aislado, el comprobador de precio cero y las sondas.",
+        "configuration_invalid": "Revisa las variables TIMBA_M05, los plazos de inferencia y el directorio de artefactos.",
+        "model_config_invalid": "Revisa la configuración del adaptador local de Ollama.",
+        "ollama_unavailable": "Inicia Ollama y comprueba que el modelo local configurado esté disponible.",
+        "search_unavailable": "Comprueba la URL de SearXNG y que el endpoint de búsqueda responda en JSON.",
+        "sandbox_unavailable": "Comprueba Docker rootless, seccomp y los límites efectivos de CPU, memoria y procesos.",
+        "validation_image_unavailable": "Comprueba el ID SHA256 de la imagen local aprobada para validación.",
+    }
+
+    def __init__(self, code: str):
+        self.code = code
+        self.public_message = self._MESSAGES[code]
+        super().__init__(self.public_message)
 
 
 class ExecutionDenied(ValueError):
@@ -82,6 +104,7 @@ class RuntimeBindings:
     systems: tuple[AuthorizedSystem, ...] = ()
     source_reader: PublicSourceReader | None = None
     artifact_resolver: ArtifactResolver | None = None
+    inference_timeouts: InferenceTimeouts = field(default_factory=InferenceTimeouts)
 
     def __post_init__(self):
         ports = ((self.model, "generate"), (self.search, "search"), (self.build, "build"), (self.test, "test"))
@@ -140,6 +163,7 @@ class RuntimeBindings:
             build=self.build if self.runners_are_local else _PublicBuild(self.build),
             test=self.test if self.runners_are_local else _PublicTest(self.test),
             privacy=policy, environment=environment, source_reader=self.source_reader,
+            inference_timeouts=self.inference_timeouts,
         )
 
 

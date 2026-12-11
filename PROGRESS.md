@@ -1,5 +1,14 @@
 # Progreso
 
+## M07 · Preparación final del núcleo
+
+- **Núcleo.** Plazos de inferencia configurables por agente. La composición local fija 60 s para Analista e Investigador y 180 s para Arquitecto, a partir de los 81,9 s observados en M06. Los cuatro puertos conservan sus firmas. Prompts más concisos y JSON compacto, con la misma validación Pydantic.
+- **Investigación y formato.** El Arquitecto recibe señales técnicas por referencia y procedencia sin texto web libre. Las pruebas ejercitan web, extensión, script y un ERP autorizado, con respuestas controladas. La calidad de la selección por el modelo local queda pendiente de una nueva ejecución real.
+- **Interfaz.** Diagnóstico de arranque para despliegue, Docker rootless, imagen, Ollama y búsqueda SearXNG. El diagnóstico protege detalles internos y permite guardar la solicitud. La guía de [arranque local](README.md#arranque-del-runtime-local) documenta cómo iniciar y consultar el proceso en el equipo de Juan.
+- **ATS.** Los [casos sintéticos independientes](docs/aceptacion-ats.md) fijan resultados para duplicados, faltantes, diferencias decimales y exportación. El operador debe vincular las sondas de confianza a los criterios del blueprint vigente. Una exportación a archivo o interfaz que el runner actual no pueda observar requiere el adaptador de confianza correspondiente.
+- **Verificación.** Pytest: 207 aprobadas, dos pruebas de servicios reales omitidas y una advertencia de deprecación de TestClient. Node: dos pruebas aprobadas y sintaxis de la interfaz correcta. La descarga HTTP quedó cubierta con un ZIP de prueba. Sin generación real ni ZIP de ATS en este hito.
+- **Entrega a Juan.** La referencia remota de Juan consultada durante M07 era `c565708`. Falta un despliegue operativo con Docker rootless e imagen validada, Ollama local, SearXNG y `TrustedDeployment` con OpenCode aislado, comprobación de precio cero y sondas independientes. El arranque en su computador queda pendiente de esos componentes.
+
 ## M06 · Activación operativa
 
 - **Host.** Linux Mint 22.3 x86_64, 7.6 GiB de RAM y systemd. Cgroup v2 con delegación `cpu memory pids` y 65 536 UIDs/GIDs subordinados. La sesión autorizada consultó el host local. Juan sigue publicado en `c565708` y la rama remota de Matu en `89ae047`. El merge de M05 se mantiene local.

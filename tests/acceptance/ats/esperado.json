@@ -1,0 +1,11 @@
+{
+  "CUADRA": {"estado": "coincidencia", "a": ["125.40"], "b": ["125.40"], "delta": "0.00"},
+  "0007": {"estado": "coincidencia", "a": ["0.30"], "b": ["0.30"], "delta": "0.00"},
+  "7": {"estado": "solo_a", "a": ["0.30"], "b": [], "delta": null},
+  "SOLO-A": {"estado": "solo_a", "a": ["8.17"], "b": [], "delta": null},
+  "SOLO-B": {"estado": "solo_b", "a": [], "b": ["12.99"], "delta": null},
+  "DUP-A": {"estado": "duplicado_a", "a": ["40.00", "60.00"], "b": ["100.00"], "delta": null},
+  "DUP-B": {"estado": "duplicado_b", "a": ["25.00"], "b": ["25.00", "25.00"], "delta": null},
+  "CENT-POS": {"estado": "diferencia", "a": ["100.01"], "b": ["100.00"], "delta": "0.01"},
+  "CENT-NEG": {"estado": "diferencia", "a": ["0.30"], "b": ["0.31"], "delta": "-0.01"}
+}

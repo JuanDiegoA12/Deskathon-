@@ -19,10 +19,13 @@ def test_json_model_uses_local_structured_call_and_returns_public_dto():
 
     from uuid import uuid4
 
-    output = LocalJsonModel(Router()).generate(ModelRequest(operation_id=uuid4(), prompt="Dato sintético"))
+    output = LocalJsonModel(Router()).generate(
+        ModelRequest(operation_id=uuid4(), prompt="Dato sintético", timeout_seconds=180),
+    )
     assert type(output) is ModelResponse
     assert calls[0].response_format == "json" and not calls[0].external_allowed
     assert calls[0].sensitivity == "sensitive"
+    assert calls[0].timeout_seconds == 180
 
 
 def test_opencode_requires_current_project_and_persisted_public_consent(tmp_path):
@@ -52,7 +55,7 @@ def test_factory_fails_closed_without_trusted_deployment(monkeypatch):
 def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, monkeypatch):
     from timba import m05_runtime
     from timba.m05_criteria import CriterionProbe, ProbeCase
-    from timba.web_runtime import RuntimeBindings
+    from timba.web_runtime import RuntimeAvailabilityError, RuntimeBindings
 
     ready = SimpleNamespace(rootless=True, limits_available=False, context="rootless")
 
@@ -66,6 +69,17 @@ def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, mo
         def _check_image(self, context, timeout, cancel):
             assert context == "rootless"
 
+    search_requests = []
+
+    class Search:
+        def __init__(self, endpoint, *, allow_local):
+            assert endpoint == "http://127.0.0.1:8888/search" and allow_local
+
+        def search(self, request):
+            search_requests.append(request)
+            assert request.query == "SearXNG"
+            assert request.timeout_seconds == 5
+
     deployment = m05_runtime.TrustedDeployment(
         isolated_execute=lambda *args: pytest.fail("No OpenCode on factory initialization"),
         free_model_check=lambda model: False,
@@ -76,6 +90,7 @@ def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, mo
     )
     monkeypatch.setattr(m05_runtime, "_deployment", lambda: deployment)
     monkeypatch.setattr(m05_runtime, "DockerSandbox", Sandbox)
+    monkeypatch.setattr(m05_runtime, "SearxngSearchProvider", Search)
     monkeypatch.setattr(m05_runtime.ModelRouter, "from_env",
                         lambda: SimpleNamespace(ollama=SimpleNamespace(available=lambda: True)))
     monkeypatch.setenv("TIMBA_M05_RUNTIME_ID", "local-m05")
@@ -86,13 +101,35 @@ def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, mo
     monkeypatch.setenv("TIMBA_M05_DOCKER_IMAGE", "sha256:" + "a" * 64)
     monkeypatch.setenv("TIMBA_DB", str(tmp_path / "state.sqlite3"))
 
-    with pytest.raises(RuntimeFailure, match="rootless"):
+    with pytest.raises(RuntimeAvailabilityError, match="rootless"):
         create_runtime()
     ready.limits_available = True
     runtime = create_runtime()
     assert isinstance(runtime, RuntimeBindings)
     assert runtime.model_is_local and not runtime.runners_are_local
     assert runtime.artifact_resolver is not None
+    assert runtime.inference_timeouts.model_dump() == {"analyst": 60, "researcher": 60, "architect": 180}
+    monkeypatch.setenv("TIMBA_M05_ARCHITECT_TIMEOUT_SECONDS", "240")
+    assert create_runtime().inference_timeouts.architect == 240
+    monkeypatch.setenv("TIMBA_M05_ARCHITECT_TIMEOUT_SECONDS", "3601")
+    with pytest.raises(RuntimeAvailabilityError) as exc:
+        create_runtime()
+    assert exc.value.code == "configuration_invalid"
+    monkeypatch.delenv("TIMBA_M05_ARCHITECT_TIMEOUT_SECONDS")
+    monkeypatch.setenv("TIMBA_M05_PUBLIC_TOPICS", "contacto fixture@example.invalid")
+    with pytest.raises(ValueError, match="datos no públicos"):
+        create_runtime()
+    assert len(search_requests) == 2
+
+    def search_unavailable(self, request):
+        raise OSError("detalle interno")
+
+    monkeypatch.setenv("TIMBA_M05_PUBLIC_TOPICS", "conciliación ATS")
+    monkeypatch.setattr(Search, "search", search_unavailable)
+    with pytest.raises(RuntimeAvailabilityError) as exc:
+        create_runtime()
+    assert exc.value.code == "search_unavailable"
+    assert "detalle interno" not in str(exc.value)
 
 
 def test_opencode_receives_cancellation_signal_from_sqlite(tmp_path):

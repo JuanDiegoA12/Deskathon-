@@ -14,7 +14,9 @@ from pydantic import AwareDatetime, ConfigDict, Field, ValidationError
 
 from .contracts import AgentRole, Contract, Failure, ProjectEvent, ProjectState, RepairCount, Stage, Text
 from .orchestrator import Orchestrator, ProjectBusy
-from .web_runtime import ArtifactDownload, ExecutionDenied, ExecutionOptions, RuntimeBindings, load_runtime
+from .web_runtime import (
+    ArtifactDownload, ExecutionDenied, ExecutionOptions, RuntimeAvailabilityError, RuntimeBindings, load_runtime,
+)
 from .specialized import AcceptanceCriterion, Blueprint
 from .storage import ProjectConflict, ProjectNotFound, SQLiteStore
 
@@ -61,6 +63,7 @@ class ResourceOption(Contract):
 class RuntimeStatus(Contract):
     available: bool
     message: Text
+    reason: str | None = None
     model_is_local: bool | None = None
     runners_are_local: bool | None = None
     resources: list[ResourceOption] = Field(default_factory=list)
@@ -106,12 +109,13 @@ def _run_in_background(orchestrator: Orchestrator, project_id: UUID) -> None:
 
 def create_app(
     store: SQLiteStore, *, orchestrator: Orchestrator | None = None,
-    runtime: RuntimeBindings | None = None, runtime_message: str | None = None,
+    runtime: RuntimeBindings | None = None, runtime_error: RuntimeAvailabilityError | None = None,
 ) -> FastAPI:
     if orchestrator is not None and runtime is not None:
         raise ValueError("Configura una sola composición del runtime.")
     app = FastAPI(title="Timba")
     app.mount("/assets", StaticFiles(directory=WEB_ROOT, check_dir=False), name="assets")
+    unavailable = runtime_error or RuntimeAvailabilityError("runtime_unconfigured")
 
     def status_view(project: ProjectState) -> ProjectStatus:
         return ProjectStatus.model_validate(project).model_copy(
@@ -138,7 +142,8 @@ def create_app(
         if runtime is None:
             return RuntimeStatus(
                 available=False,
-                message=runtime_message or "El runtime no está conectado. Puedes guardar la solicitud y retomarla después.",
+                message=unavailable.public_message,
+                reason=unavailable.code,
             )
         return RuntimeStatus(
             available=True,
@@ -193,7 +198,7 @@ def create_app(
     ) -> ProjectStatus:
         project = store.get(project_id)
         if runtime is None:
-            raise HTTPException(status_code=503, detail="El runtime no está conectado. La solicitud sigue guardada.")
+            raise HTTPException(status_code=503, detail=f"{unavailable.public_message} La solicitud sigue guardada.")
         agents = runtime.agents_for(project, options)
         reserved = store.reserve_execution(project_id, {**options.canonical(), "runtime_id": runtime.runtime_id})
         background_tasks.add_task(
@@ -274,12 +279,14 @@ def create_default_app() -> FastAPI:
     store = SQLiteStore(default_database_path())
     reference = environ.get("TIMBA_RUNTIME_FACTORY")
     runtime = None
-    message = None
+    runtime_error = None
     if reference:
         try:
             runtime = load_runtime(reference)
+        except RuntimeAvailabilityError as error:
+            runtime_error = error
         except Exception:
-            message = "No se pudo cargar el runtime configurado. Revisa su configuración local."
-    app = create_app(store, runtime=runtime, runtime_message=message)
+            runtime_error = RuntimeAvailabilityError("runtime_load_failed")
+    app = create_app(store, runtime=runtime, runtime_error=runtime_error)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     return app

@@ -43,6 +43,8 @@ La entrega consulta la versión aprobada y usa el resolutor de esa misma configu
 
 ## Composición y entrega M05
 
-La [fábrica M05](timba/m05_runtime.py) une los puertos existentes. Ollama recibe solicitudes JSON locales. OpenCode se mantiene detrás del ejecutor aislado de confianza, la comprobación de precio y la autorización del UUID y del intento persistidos. El sandbox rootless de validación opera por separado. La composición queda indisponible si faltan las capacidades requeridas.
+La [fábrica M05](timba/m05_runtime.py) une los puertos existentes. Ollama recibe solicitudes JSON locales. OpenCode se mantiene detrás del ejecutor aislado de confianza, la comprobación de precio y la autorización del UUID y del intento persistidos. El sandbox rootless de validación opera por separado. La fábrica verifica los servicios al arrancar y la interfaz muestra el primer bloqueo detectado. La comprobación de búsqueda usa un término público fijo. Cada agente de inferencia tiene su propio plazo y conserva el límite del puerto de modelos.
+
+El Arquitecto recibe referencias y señales técnicas extraídas de un catálogo de identificadores, con la distinción entre extracto de búsqueda y fuente leída. Los títulos, enlaces y textos web se conservan en el informe de investigación. El modelo recibe únicamente valores del catálogo para esas señales.
 
 El [verificador por criterio](timba/m05_criteria.py) recupera el blueprint y las referencias candidatas del checkpoint. Después de la validación técnica, compara resultados de casos aprobados por el operador dentro del sandbox. El [resolutor ZIP](timba/m05_artifacts.py) sirve solo referencias aceptadas de proyectos completados, vuelve a comprobar aperturas y límites y entrega un adjunto binario.

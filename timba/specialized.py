@@ -18,7 +18,7 @@ from .contracts import (
     AgentResult, AgentRole, AgentTask, BuildRequest, BuildResponse, BuildRunner,
     Contract, ErrorCode, Failure, JsonData, ModelProvider, ModelRequest, ModelResponse,
     RuntimeFailure, SearchProvider, SearchRequest, SearchResponse, Stage,
-    TestRequest, TestRunner, Text, ValidationResult,
+    TestRequest, TestRunner, Text, Timeout, ValidationResult,
 )
 
 from .environment import EnvironmentExplorer
@@ -27,6 +27,12 @@ from .public_research import PublicSourceReader
 MAX_MODEL_BYTES = 32_768
 T = TypeVar("T", bound=Contract)
 Topic = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class InferenceTimeouts(Contract):
+    analyst: Timeout = 60
+    researcher: Timeout = 60
+    architect: Timeout = 60
 
 
 class PrivacyPolicy(Contract):
@@ -169,17 +175,22 @@ def _structured(
     data: JsonData,
     schema: type[T],
     is_cancelled: CancellationCheck,
+    *,
+    timeout_seconds: Timeout,
 ) -> T:
     _check_cancelled(is_cancelled)
     if not (privacy.model_is_local or task.project_id in privacy.external_model_projects):
         raise _fail(ErrorCode.UNAVAILABLE, "No hay autorización para enviar datos a este proveedor de modelos.")
     prompt = json.dumps(
         {"instruction": instruction, "input": data, "response_schema": schema.model_json_schema()},
-        ensure_ascii=False,
+        ensure_ascii=False, separators=(",", ":"),
     )
     if len(prompt.encode("utf-8")) > MAX_MODEL_BYTES:
         raise _fail(ErrorCode.INVALID_INPUT, "La entrada para el modelo supera el límite permitido.")
-    request = ModelRequest(operation_id=uuid5(task.operation_id, "structured-output"), prompt=prompt)
+    request = ModelRequest(
+        operation_id=uuid5(task.operation_id, "structured-output"), prompt=prompt,
+        timeout_seconds=timeout_seconds,
+    )
     response = _port_output(ModelResponse, model.generate(request))
     _check_cancelled(is_cancelled)
     if len(response.text.encode("utf-8")) > MAX_MODEL_BYTES:
@@ -202,13 +213,15 @@ def _result(task: AgentTask, **fields) -> AgentResult:
 class Analyst:
     role = AgentRole.ANALYST
 
-    def __init__(self, model: ModelProvider, privacy: PrivacyPolicy):
+    def __init__(self, model: ModelProvider, privacy: PrivacyPolicy, *, timeout_seconds: Timeout = 60):
         self.model = model
         self.privacy = privacy
+        self.timeout_seconds = timeout_seconds
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         analysis = _structured(
             self.model, self.privacy, task, prompts.ANALYST, {"brief": task.brief}, Analysis, is_cancelled,
+            timeout_seconds=self.timeout_seconds,
         )
         return _result(task, outputs=analysis.model_dump(mode="json"))
 
@@ -230,11 +243,12 @@ class Researcher:
 
     def __init__(
         self, model: ModelProvider, search: SearchProvider, privacy: PrivacyPolicy,
-        source_reader: PublicSourceReader | None,
+        source_reader: PublicSourceReader | None, *, timeout_seconds: Timeout = 60,
     ):
         self.model = model
         self.search = search
         self.privacy = privacy
+        self.timeout_seconds = timeout_seconds
         self.source_reader = source_reader
 
     def _queries(self, task: AgentTask, is_cancelled: CancellationCheck) -> list[tuple[ResearchCategory, str]]:
@@ -245,6 +259,7 @@ class Researcher:
         plan = _structured(
             self.model, self.privacy, task, prompts.RESEARCHER,
             {"public_topics": list(approved.values())}, QueryPlan, is_cancelled,
+            timeout_seconds=self.timeout_seconds,
         )
         queries = []
         for item in plan.queries:
@@ -296,14 +311,29 @@ class Researcher:
         return _result(task, outputs=report.model_dump(mode="json"))
 
 
+# Exact identifiers keep mentions useful without relaying source-controlled text.
+_TECHNICAL_SIGNALS = (
+    "csv.DictReader", "csv.DictWriter", "decimal.Decimal", "ElementTree",
+    "XSD", "sqlite3", "FastAPI", "OpenAPI", "argparse",
+    "manifest_version", "content_scripts", "browser.storage",
+    "__manifest__.py", "odoo.models",
+)
+_SIGNAL_PATTERNS = {
+    signal: re.compile(rf"(?<![\w.]){re.escape(signal)}(?!\w|\.\w)", re.IGNORECASE)
+    for signal in _TECHNICAL_SIGNALS
+}
+
+
 class Architect:
     role = AgentRole.ARCHITECT
 
     def __init__(
         self, model: ModelProvider, privacy: PrivacyPolicy, environment: EnvironmentExplorer | None,
+        *, timeout_seconds: Timeout = 60,
     ):
         self.model = model
         self.privacy = privacy
+        self.timeout_seconds = timeout_seconds
         self.environment = environment
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
@@ -325,7 +355,11 @@ class Architect:
             "categories_queried": research.categories_queried,
             "sources": [
                 {"ref": index, "category": item.category, "verification": item.verification,
-                 "license_declared": bool(item.license)}
+                 "license_declared": bool(item.license),
+                 "technical_signals": [
+                     signal for signal, pattern in _SIGNAL_PATTERNS.items()
+                     if pattern.search(item.evidence or "")
+                 ]}
                 for index, item in enumerate(research.sources, start=1)
             ],
         }
@@ -334,6 +368,7 @@ class Architect:
             {"analysis": analysis or {"legacy_brief": task.brief},
              "research_summary": summary, "environment": environment},
             Blueprint, is_cancelled,
+            timeout_seconds=self.timeout_seconds,
         )
         if any(ref > len(summary["sources"]) for ref in blueprint.evidence_refs):
             raise _fail(ErrorCode.INVALID_OUTPUT, "El blueprint citó una referencia de investigación inexistente.")
@@ -415,13 +450,15 @@ def create_specialized_agents(
     privacy: PrivacyPolicy | None = None,
     environment: EnvironmentExplorer | None = None,
     source_reader: PublicSourceReader | None = None,
+    inference_timeouts: InferenceTimeouts | None = None,
 ) -> AgentSet:
     policy = privacy if privacy is not None else PrivacyPolicy()
+    timeouts = inference_timeouts if inference_timeouts is not None else InferenceTimeouts()
     developer = Developer(build, policy)
     return AgentSet(
-        analyst=Analyst(model, policy),
-        researcher=Researcher(model, search, policy, source_reader),
-        architect=Architect(model, policy, environment),
+        analyst=Analyst(model, policy, timeout_seconds=timeouts.analyst),
+        researcher=Researcher(model, search, policy, source_reader, timeout_seconds=timeouts.researcher),
+        architect=Architect(model, policy, environment, timeout_seconds=timeouts.architect),
         builder=developer,
         repairer=_DeveloperRepair(developer),
         validator=Verifier(test, policy),
