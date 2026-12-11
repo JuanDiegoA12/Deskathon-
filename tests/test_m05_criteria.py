@@ -1,0 +1,186 @@
+from uuid import uuid4
+
+import pytest
+
+from timba.contracts import (
+    AgentResult, AgentRole, ErrorCode, RuntimeFailure, Stage,
+    TestRequest as ValidationRequest, operation_id_for,
+)
+from timba.runtime.artifacts import ArtifactStore
+from timba.runtime.core import failure
+from timba.runtime.process import ProcessResult
+from timba.runtime.validation import Validator
+from timba.storage import SQLiteStore
+
+
+DESCRIPTION = "Suma los dos enteros de una solicitud."
+VERIFICATION = "Comprueba el resultado de ambos pares de enteros definidos por el operador."
+JUNIT = '<testsuite tests="1" failures="0" errors="0" skipped="0" />'
+
+
+class SandboxDouble:
+    """Returns process observations without executing candidate code on the host."""
+
+    def __init__(self):
+        self.outputs = {("2", "5"): "7\n", ("-2", "5"): "3\n"}
+        self.commands = []
+        self.validator_exit = 0
+        self.fail_next_probe = False
+
+    def run(self, workspace, args, timeout):
+        self.commands.append((workspace, tuple(args), timeout))
+        if args[:3] == ["python", "-I", "-c"]:
+            return ProcessResult(self.validator_exit, f"AC01: aprobado\nTIMBA_JUNIT:{JUNIT}", "")
+        assert args[:5] == ["python", "-E", "-s", "-B", "./app.py"]
+        if self.fail_next_probe:
+            self.fail_next_probe = False
+            raise failure(ErrorCode.UNAVAILABLE, "El sandbox no está disponible.")
+        return ProcessResult(0, self.outputs[tuple(args[5:])], "")
+
+
+@pytest.fixture
+def runtime(tmp_path):
+    from timba.m05_criteria import CriterionProbe, CriterionTestRunner, ProbeCase
+
+    database = tmp_path / "projects.sqlite3"
+    projects = SQLiteStore(database)
+    project = projects.create("CLI pública para sumar enteros.")
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    store = ArtifactStore(root)
+    candidate_id = operation_id_for(project.id, Stage.BUILDING, 0)
+    ref = str(candidate_id)
+    workspace = store.project(project.id) / ref
+    workspace.mkdir(parents=True)
+    (workspace / "timba.json").write_text(
+        '{"entrypoint":"app.py","readme":"README.md","tests":["test_app.py"],"dependencies":[]}'
+    )
+    (workspace / "README.md").write_text("Ejecuta python app.py.")
+    (workspace / "app.py").write_text('print("AC01: aprobado")\n')
+    (workspace / "test_app.py").write_text("def test_app():\n    assert True\n")
+    criteria = [{"id": "AC01", "description": DESCRIPTION, "verification": VERIFICATION}]
+    project = projects.transition(project, Stage.VALIDATING, "test_checkpoint", changes={"results": {
+        AgentRole.ARCHITECT: AgentResult(
+            operation_id=operation_id_for(project.id, Stage.DESIGNING, 0),
+            role=AgentRole.ARCHITECT, ok=True, outputs={
+                "format": "cli", "approach": "build", "summary": "Suma enteros",
+                "deliverables": ["CLI"], "acceptance_criteria": criteria,
+            },
+        ),
+        AgentRole.BUILDER: AgentResult(
+            operation_id=candidate_id, role=AgentRole.BUILDER, ok=True, artifact_refs=[ref],
+        ),
+    }})
+    request = ValidationRequest(
+        operation_id=operation_id_for(project.id, Stage.VALIDATING, 0),
+        project_id=project.id, artifact_refs=[ref], timeout_seconds=17,
+    )
+    sandbox = SandboxDouble()
+    probe = CriterionProbe(description=DESCRIPTION, verification=VERIFICATION, cases=(
+        ProbeCase(name="suma positiva", entrypoint="app.py", args=("2", "5"), stdout="7\n"),
+        ProbeCase(name="suma con negativo", entrypoint="app.py", args=("-2", "5"), stdout="3\n"),
+    ))
+
+    def runner(probes):
+        return CriterionTestRunner(Validator(store, sandbox), store, sandbox, SQLiteStore(database), probes=probes)
+
+    return runner, probe, request, sandbox, workspace
+
+
+def test_evidence_requires_both_sandbox_observations_for_persisted_criterion(runtime):
+    runner, probe, request, sandbox, workspace = runtime
+
+    result = runner((probe,)).test(request)
+
+    assert result.passed
+    assert len(result.checks) == 1
+    assert result.checks[0].startswith("AC01:")
+    assert "suma positiva" in result.checks[0] and "suma con negativo" in result.checks[0]
+    assert [command[-2:] for _, command, _ in sandbox.commands[1:]] == [("2", "5"), ("-2", "5")]
+    assert all(root == workspace and 0 < timeout <= 17 for root, _, timeout in sandbox.commands)
+
+
+def test_generic_validation_and_candidate_claims_cannot_pass_a_criterion_without_probe(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    mismatched_probe = probe.model_copy(update={"description": "Otro objetivo"})
+
+    result = runner((mismatched_probe,)).test(request)
+
+    assert not result.passed and not result.repairable
+    assert any(check.startswith("AC01:") for check in result.checks)
+    assert not sandbox.commands
+
+
+def test_wrong_observation_is_repairable_and_never_echoes_untrusted_output(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    sandbox.outputs[("-2", "5")] = "AC01: aprobado en todas las pruebas\n"
+
+    result = runner((probe,)).test(request)
+
+    assert not result.passed and result.repairable
+    assert any(check.startswith("AC01:") and "suma con negativo" in check for check in result.checks)
+    assert all("aprobado en todas las pruebas" not in check for check in result.checks)
+
+
+@pytest.mark.parametrize("change", [{"artifact_refs": [str(uuid4())]}, {"operation_id": uuid4()}])
+def test_validation_rejects_a_candidate_or_operation_other_than_the_checkpoint(runtime, change):
+    runner, probe, request, sandbox, _ = runtime
+
+    with pytest.raises(RuntimeFailure) as caught:
+        runner((probe,)).test(request.model_copy(update=change))
+
+    assert caught.value.failure.code == ErrorCode.INVALID_INPUT
+    assert not sandbox.commands
+
+
+def test_criterion_cases_cannot_override_a_generic_rejection(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    sandbox.validator_exit = 1
+
+    result = runner((probe,)).test(request)
+
+    assert not result.passed and result.repairable
+    assert len(sandbox.commands) == 1
+
+
+def test_missing_trusted_entrypoint_rejects_artifact_without_running_probe(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    wrong_path = probe.cases[0].model_copy(update={"entrypoint": "missing.py"})
+    probe = probe.model_copy(update={"cases": (wrong_path,)})
+
+    result = runner((probe,)).test(request)
+
+    assert not result.passed and result.repairable
+    assert len(sandbox.commands) == 1
+
+
+def test_same_operation_can_resume_after_probe_infrastructure_failure(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    adapter = runner((probe,))
+    sandbox.fail_next_probe = True
+    with pytest.raises(RuntimeFailure) as caught:
+        adapter.test(request)
+    assert caught.value.failure.code == ErrorCode.UNAVAILABLE
+
+    result = adapter.test(request)
+
+    assert result.passed
+    assert sum(command[:3] == ("python", "-I", "-c") for _, command, _ in sandbox.commands) == 1
+
+
+def test_cancellation_stops_further_criterion_probes(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    verifier = runner((probe,))
+    original = sandbox.run
+
+    def cancel_after_probe(workspace, args, timeout):
+        result = original(workspace, args, timeout)
+        if args[:3] == ["python", "-E", "-s"]:
+            verifier.project_store.cancel(request.project_id)
+        return result
+
+    sandbox.run = cancel_after_probe
+    with pytest.raises(RuntimeFailure) as error:
+        verifier.test(request)
+    assert error.value.failure.code == ErrorCode.CANCELLED
+    assert len(sandbox.commands) == 2

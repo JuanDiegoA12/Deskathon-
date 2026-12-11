@@ -40,3 +40,9 @@ La entrega consulta la versión aprobada y usa el resolutor de esa misma configu
 ## Runtime y Deska integrados
 
 `timba.runtime` reúne Model Router, OpenCode, almacenamiento privado de artefactos, validación y sandbox de Juan. La composición web permanece en `timba.web_runtime`. El panel SDK 8 y las acciones MCP intercambian registros de forma local mediante proyecciones explícitas del estado. El estado y los resultados siguen bajo control del núcleo. [Avance y límites de Juan](JUAN_PROGRESS.md)
+
+## Composición y entrega M05
+
+La [fábrica M05](timba/m05_runtime.py) une los puertos existentes. Ollama recibe solicitudes JSON locales. OpenCode se mantiene detrás del ejecutor aislado de confianza, la comprobación de precio y la autorización del UUID y del intento persistidos. El sandbox rootless de validación opera por separado. La composición queda indisponible si faltan las capacidades requeridas.
+
+El [verificador por criterio](timba/m05_criteria.py) recupera el blueprint y las referencias candidatas del checkpoint. Después de la validación técnica, compara resultados de casos aprobados por el operador dentro del sandbox. El [resolutor ZIP](timba/m05_artifacts.py) sirve solo referencias aceptadas de proyectos completados, vuelve a comprobar aperturas y límites y entrega un adjunto binario.

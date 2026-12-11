@@ -59,7 +59,7 @@ TIMBA_RUNTIME_FACTORY=tu_modulo:fabrica TIMBA_DB=timba.sqlite3 \
 
 La fábrica devuelve [RuntimeBindings](timba/web_runtime.py) con `model`, `search`, `build` y `test` autorizados, un `runtime_id` explícito, las declaraciones `model_is_local` y `runners_are_local` y el catálogo de `public_search_topics`. Puede aportar `resources`, `systems`, `source_reader` y `artifact_resolver`. Cambia el identificador si cambias los proveedores, el catálogo o el espacio de artefactos. La composición web construye el inventario y el conjunto de agentes a partir de los recursos y permisos del proyecto. Si el proceso se interrumpe, reanuda desde su página con las opciones guardadas. La CLI sigue disponible para proyectos de la composición anterior sin reserva web.
 
-Los adaptadores de Juan están publicados en `feature/juan-core` (`c565708`). La composición web está en `timba.web_runtime` y el runtime de Juan en `timba.runtime`. Para un recorrido real faltan el ejecutor aislado de OpenCode, la comprobación del sandbox y evidencia por criterio en el validador. Consulta el [contrato de integración](CONTRACTS.md#integración-web-m04) y el [avance publicado por Juan](https://github.com/JuanDiegoA12/Deskathon-/blob/c565708cf44d53da4cc0ac8b4dbfaac3ac590506/JUAN_PROGRESS.md).
+El merge local integra los adaptadores de Juan de `feature/juan-core` (`c565708`). La composición web sigue en `timba.web_runtime` y los adaptadores en `timba.runtime`. La fábrica M05 conecta ambos mediante `timba.m05_runtime:create_runtime`. Consulta el [contrato de integración](CONTRACTS.md#integración-web-m04) y el [avance publicado por Juan](https://github.com/JuanDiegoA12/Deskathon-/blob/c565708cf44d53da4cc0ac8b4dbfaac3ac590506/JUAN_PROGRESS.md).
 
 **Privacidad.** Antes de iniciar, selecciona temas públicos del catálogo. Si un puerto es externo, autorízalo para ese UUID y confirma que los insumos son públicos. El backend rechaza enviar proyectos con recursos privados seleccionados o señales de credenciales a puertos externos. Las opciones quedan fijadas a esa ejecución y su runtime. El buscador recibe temas autorizados y términos de categoría, sin el texto original de la solicitud.
 
@@ -80,7 +80,7 @@ server:
   public_instance: false
 ```
 
-En Docker Engine 28 o posterior, publica el contenedor solo en IPv4 de loopback:
+Con Docker Engine rootless 28 o posterior, fija `TIMBA_SEARXNG_IMAGE` a un digest oficial verificado y publica el contenedor en IPv4 de loopback.
 
 ```bash
 docker run -d --name timba-searxng \
@@ -89,12 +89,35 @@ docker run -d --name timba-searxng \
   -v timba-searxng-cache:/var/cache/searxng \
   -e SEARXNG_BASE_URL=http://127.0.0.1:8888/ \
   -e SEARXNG_SECRET="$(openssl rand -hex 32)" \
-  docker.io/searxng/searxng:latest
+  "${TIMBA_SEARXNG_IMAGE:?Configura la imagen oficial por digest SHA256}"
 ```
 
 En la fábrica configura `SearxngSearchProvider("http://127.0.0.1:8888/search", allow_local=True)`. Esa excepción solo admite la IP literal, el puerto explícito y la ruta `/search`. Mantiene el bloqueo de redirecciones y no se aplica al lector de fuentes. Habilita únicamente motores que tengas autorizados y que respeten el presupuesto. Los motores habilitados pueden recibir los temas públicos consultados. [Instalación oficial](https://docs.searxng.org/admin/installation-docker.html#manual-instancing) · [Formatos de búsqueda](https://docs.searxng.org/admin/settings/settings_search.html) · [Puertos en Docker](https://docs.docker.com/engine/network/port-publishing/)
 
 Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el recorrido, las restricciones de red y privacidad mediante fixtures y los flujos HTTP y CLI. Consulta [PROGRESS.md](PROGRESS.md) para ver qué se verificó en esta entrega.
+
+## Composición M05
+
+```bash
+TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
+```
+
+Configura en el entorno del proceso los valores siguientes.
+
+| Variable | Valor requerido |
+| --- | --- |
+| `TIMBA_M05_RUNTIME_ID` | Identificador de la revisión de esta composición. |
+| `TIMBA_M05_ARTIFACT_ROOT` | Directorio privado, exclusivo y existente. |
+| `TIMBA_M05_DOCKER_IMAGE` | ID `sha256:…` de una imagen local aprobada con las dependencias de validación. |
+| `TIMBA_DOCKER_CONTEXT` | Contexto local rootless. Se comprueban seccomp, cgroup v2 con systemd y límites efectivos. |
+| `TIMBA_M05_SEARCH_ENDPOINT` | Instancia SearXNG autorizada. Para localhost configura también `TIMBA_M05_SEARCH_LOOPBACK=true`. |
+| `TIMBA_M05_PUBLIC_TOPICS` | Temas públicos autorizados separados por comas. |
+| `TIMBA_M05_DEPLOYMENT` | `modulo:funcion` de confianza que devuelve `TrustedDeployment`. |
+| `TIMBA_M05_SOURCE_HOSTS` | Lista opcional de hosts públicos exactos separados por comas. |
+
+La fábrica verifica presencia de la imagen local y del modelo Ollama configurado. El adaptador solicita JSON local y mantiene el permiso de inferencia externa desactivado. `TrustedDeployment` aporta un ejecutor de OpenCode aislado, una comprobación de precio vigente y pruebas funcionales aprobadas por el operador. OpenCode recibe autorización externa únicamente cuando coincide la ejecución reservada del proyecto público confirmado. El comprobador debe rechazar todo modelo cuyo precio cero no pueda confirmar. Configurar permisos de herramientas en OpenCode complementa el aislamiento del proceso y la restricción de salida de red. [Permisos oficiales de OpenCode](https://opencode.ai/docs/permissions/)
+
+Para cada criterio, configura `CriterionProbe` y `ProbeCase` siguiendo el contrato de M05. La aprobación genérica de pytest no genera evidencia por criterio. En esta entrega, los componentes de infraestructura y las sondas se verificaron con pruebas controladas. El recorrido de generación con servicios reales sigue pendiente.
 
 ## Skills de Codex
 
