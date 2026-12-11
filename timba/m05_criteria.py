@@ -126,7 +126,7 @@ class CriterionTestRunner:
         if self.project_store.get(project_id).stage == Stage.CANCELLED:
             raise failure(ErrorCode.CANCELLED, "Proyecto cancelado.")
 
-    def _test(self, request: TestRequest, blueprint: Blueprint, deadline: float) -> ValidationResult:
+    def _select_cases(self, blueprint: Blueprint) -> tuple[dict[str, tuple[ProbeCase, ...]], list[str]]:
         cases_by_criterion = {}
         missing = []
         authorized = self.authorized_probes.get(blueprint.format, {})
@@ -144,6 +144,14 @@ class CriterionTestRunner:
             f"{probe.criterion_id}: requiere validación adicional. El blueprint omitió un criterio obligatorio."
             for key, probe in authorized.items() if key not in selected
         )
+        return cases_by_criterion, missing
+
+    def coverage_issues(self, blueprint: Blueprint) -> list[str]:
+        _, missing = self._select_cases(blueprint)
+        return missing
+
+    def _test(self, request: TestRequest, blueprint: Blueprint, deadline: float) -> ValidationResult:
+        cases_by_criterion, missing = self._select_cases(blueprint)
         if missing:
             return ValidationResult(passed=False, checks=missing)
 

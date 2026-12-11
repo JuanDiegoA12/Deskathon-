@@ -108,6 +108,7 @@ def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, mo
     assert isinstance(runtime, RuntimeBindings)
     assert runtime.model_is_local and not runtime.runners_are_local
     assert runtime.artifact_resolver is not None
+    assert runtime.build.coverage_check == runtime.test.coverage_issues
     (authorized_criterion,) = runtime.acceptance_catalog["cli"]
     assert authorized_criterion.id == "SALIDA_JSON"
     assert "cases" not in authorized_criterion.model_dump()
@@ -164,3 +165,58 @@ def test_json_model_respects_real_ollama_adapter_output_limit():
 
     router = ModelRouter(Ollama(request=request, context_tokens=1024))
     assert LocalJsonModel(router).generate(ModelRequest(operation_id=uuid4(), prompt="Sintético")).text == "{}"
+
+
+@pytest.mark.parametrize(("format", "ids", "missing"), [
+    ("web_app", ("AC01",), ("AC01",)),
+    ("cli", ("OTHER",), ("OTHER", "AC01")),
+    ("cli", ("AC01",), ("AC02",)),
+    ("cli", ("ac01", "AC02"), ()),
+])
+def test_opencode_checks_coverage_against_the_persisted_blueprint(tmp_path, format, ids, missing):
+    from timba.contracts import AgentResult, AgentRole, ErrorCode
+    from timba.m05_criteria import CriterionProbe, CriterionTestRunner, ProbeCase
+    from timba.specialized import Blueprint
+
+    store = SQLiteStore(tmp_path / "projects.sqlite3")
+    project = store.create("Necesidad sintética")
+    store.reserve_execution(project.id, {
+        "runtime_id": "local-m05", "public_input_confirmed": True, "authorize_external_runners": True,
+    })
+    blueprint = Blueprint(
+        format=format, approach="build", summary="Ejercicio", deliverables=["Programa"],
+        acceptance_criteria=[{"id": key, "description": "Requisito", "verification": "Verificar"} for key in ids],
+    ).model_dump(mode="json")
+    store.transition(store.get(project.id), Stage.BUILDING, "stage_started", changes={
+        "results": {AgentRole.ARCHITECT: AgentResult(
+            operation_id=operation_id_for(project.id, Stage.DESIGNING, 0),
+            role=AgentRole.ARCHITECT, ok=True, outputs=blueprint,
+        )},
+    })
+    probes = tuple(
+        CriterionProbe(criterion_id=key, description="Requisito", verification="Verificar",
+                       cases=(ProbeCase(name="caso", entrypoint="app.py"),))
+        for key in ("AC01", "AC02")
+    )
+    verifier = CriterionTestRunner(None, None, None, store, probes=probes)
+    calls = []
+    runner = SimpleNamespace(build=lambda *args, **kwargs: calls.append(args))
+    gate = ProjectOpenCode(runner, store, "local-m05", coverage_check=verifier.coverage_issues)
+    request = BuildRequest(project_id=project.id, operation_id=operation_id_for(project.id, Stage.BUILDING, 0),
+                           specification={"blueprint": blueprint})
+    if missing:
+        with pytest.raises(RuntimeFailure) as err:
+            gate.build(request)
+        assert err.value.failure.code == ErrorCode.VALIDATION_FAILED
+        assert all(f"{key}:" in err.value.failure.message for key in missing)
+        assert not calls
+    else:
+        gate.build(request)
+        assert calls == [(request,)]
+        other = request.model_copy(update={"specification": {
+            "blueprint": {**blueprint, "summary": "Diseño distinto al registrado"},
+        }})
+        with pytest.raises(RuntimeFailure) as err:
+            gate.build(other)
+        assert err.value.failure.code == ErrorCode.INVALID_INPUT
+        assert calls == [(request,)]

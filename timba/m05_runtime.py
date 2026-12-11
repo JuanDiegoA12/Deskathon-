@@ -9,8 +9,10 @@ from pathlib import Path
 from threading import Event, Thread
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from .contracts import (
-    BuildRequest, BuildResponse, ErrorCode, ModelRequest, ModelResponse, RuntimeFailure,
+    AgentRole, BuildRequest, BuildResponse, ErrorCode, ModelRequest, ModelResponse, RuntimeFailure,
     SearchRequest, Stage, TERMINAL_STAGES, operation_id_for,
 )
 from .public_research import PublicSourceReader, SearxngSearchProvider
@@ -20,7 +22,7 @@ from .runtime.core import failure
 from .runtime.models import ModelCall, ModelRouter
 from .runtime.sandbox import DockerSandbox
 from .runtime.validation import Validator
-from .specialized import InferenceTimeouts
+from .specialized import Blueprint, InferenceTimeouts
 from .storage import SQLiteStore
 from .web_runtime import RuntimeAvailabilityError, RuntimeBindings
 
@@ -43,6 +45,7 @@ class ProjectOpenCode:
     runner: OpenCodeRunner
     store: SQLiteStore
     runtime_id: str
+    coverage_check: Callable[[Blueprint], list[str]] | None = None
 
     def build(self, request: BuildRequest) -> BuildResponse:
         project = self.store.get(request.project_id)
@@ -57,6 +60,21 @@ class ProjectOpenCode:
             or settings.get("public_input_confirmed") is not True
         ):
             raise failure(ErrorCode.INVALID_INPUT, "El proyecto no autorizó esta operación de OpenCode.")
+
+        if self.coverage_check is not None:
+            architect = project.results.get(AgentRole.ARCHITECT)
+            if architect is None or not architect.ok or architect.role != AgentRole.ARCHITECT:
+                raise failure(ErrorCode.INVALID_OUTPUT, "El proyecto no tiene un blueprint verificable.")
+            try:
+                blueprint = Blueprint.model_validate(architect.outputs)
+                proposed = Blueprint.model_validate(request.specification.get("blueprint"))
+            except ValidationError:
+                raise failure(ErrorCode.INVALID_OUTPUT, "El proyecto no tiene un blueprint verificable.") from None
+            if proposed != blueprint:
+                raise failure(ErrorCode.INVALID_INPUT, "La construcción no corresponde al diseño registrado.")
+            issues = self.coverage_check(blueprint)
+            if issues:
+                raise failure(ErrorCode.VALIDATION_FAILED, " ".join(issues))
 
         stop = Event()
         cancelled = Event()
@@ -162,7 +180,8 @@ def create_runtime() -> RuntimeBindings:
     hosts = tuple(item.strip() for item in environ.get("TIMBA_M05_SOURCE_HOSTS", "").split(",") if item.strip())
     test = CriterionTestRunner(Validator(artifacts, sandbox), artifacts, sandbox, project_store, probes=hooks.probes)
     bindings = RuntimeBindings(
-        model=LocalJsonModel(router), search=search, build=ProjectOpenCode(runner, project_store, runtime_id),
+        model=LocalJsonModel(router), search=search,
+        build=ProjectOpenCode(runner, project_store, runtime_id, coverage_check=test.coverage_issues),
         test=test,
         artifact_resolver=ApprovedArtifactResolver(project_store, artifacts),
         source_reader=PublicSourceReader(hosts) if hosts else None,

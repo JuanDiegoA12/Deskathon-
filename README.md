@@ -101,7 +101,7 @@ Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el reco
 
 ### Entrega a Juan · M08
 
-Integra el commit de núcleo `07318328480783a3198d0ca893dcc319714279b4` de `feature/matu-core`. Juan es responsable de toda la infraestructura de ejecución y su operación. El núcleo conserva los cuatro puertos públicos de [CONTRACTS.md](CONTRACTS.md#integración-local-m05). La composición de confianza mantiene la firma de `TrustedDeployment` y acepta sondas vinculadas por ID estable. Antes de habilitar la demo, revisa [el catálogo y las observaciones ATS](docs/aceptacion-ats.md) y carga `ats_probes()` desde el checkout en el módulo de despliegue. Los valores esperados residen en el entorno de validación de Juan.
+Integra el commit de núcleo `ff79761ff54a44dcf48ad8fdc505f0583905ba3f` de `feature/matu-core`. Juan es responsable de toda la infraestructura de ejecución y su operación. El núcleo conserva los cuatro puertos públicos de [CONTRACTS.md](CONTRACTS.md#integración-local-m05). La composición de confianza mantiene la firma de `TrustedDeployment` y acepta sondas vinculadas por ID estable. Antes de habilitar la demo, revisa [el catálogo y las observaciones ATS](docs/aceptacion-ats.md) y carga `ats_probes()` desde el checkout en el módulo de despliegue. Los valores esperados residen en el entorno de validación de Juan.
 
 **Configuración.** Activa el entorno Python del proyecto y configura el proceso desde raíz del repositorio. Usa el perfil local y el presupuesto de USD 0.
 

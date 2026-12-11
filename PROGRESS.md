@@ -1,8 +1,15 @@
 # Progreso
 
+## Continuación tras INC01 · Cobertura antes de generar
+
+- La composición local verifica el blueprint persistido y su cobertura antes de invocar OpenCode. Si falta cobertura, registra qué criterios requieren validación adicional. El Verificador mantiene el mismo control sobre los candidatos y su checkpoint.
+- La rama predeterminada es `feature/matu-core`. Las dos ramas anunciadas por GitHub carecían de atribuciones de `@timba` en autores, committers y coautorías. GitHub no anunció tags ni referencias de PR, y la API no devolvió pull requests. Las estadísticas recalculadas mostraron solo a Matu y Juan. La lista de contribuyentes aún devolvía datos previos. [Plazo de actualización de GitHub](https://docs.github.com/en/repositories/viewing-activity-and-data-for-your-repository/viewing-a-projects-contributors#contributor-data-is-stale-after-history-changes)
+- Verificación local con 221 pruebas Pytest aprobadas y dos omitidas por requerir servicios reales. Node aprobó dos pruebas y la comprobación de sintaxis.
+- El host comprobado sigue sin responder en los puertos de Timba, Ollama y SearXNG. El despliegue y la generación real quedan pendientes de la infraestructura de Juan.
+
 ## M08 · Cierre funcional del núcleo
 
-- **Aceptación.** Núcleo en `0731832`. El catálogo del operador vincula pruebas a formato e ID estable, fija el significado de cada criterio y exige los IDs obligatorios. Cada caso verifica observaciones de salida, código y errores. Los criterios sin cobertura requieren validación adicional y bloquean la entrega. El primer catálogo ATS usa dos CSV sintéticos, el oráculo versionado y una segunda entrada en orden invertido. Los cuatro puertos públicos conservan sus firmas.
+- **Aceptación.** Núcleo en `ff79761`. El catálogo del operador vincula pruebas a formato e ID estable, fija el significado de cada criterio y exige los IDs obligatorios. Cada caso verifica observaciones de salida, código y errores. Los criterios sin cobertura requieren validación adicional y bloquean la entrega. El primer catálogo ATS usa dos CSV sintéticos, el oráculo versionado y una segunda entrada en orden invertido. Los cuatro puertos públicos conservan sus firmas.
 - **Investigación y entrega.** El Arquitecto recibe menciones acotadas de funcionalidades, componentes y normas y declaraciones de licencia reconocidas. La interfaz proyecta fuentes y procedencia, formato, enfoque y entregables, información pendiente y comprobaciones rechazadas. La entrega aprobada enlaza el ZIP y orienta al usuario hacia las instrucciones incluidas.
 - **Verificación.** Pytest: 217 aprobadas, dos pruebas de servicios reales omitidas y una advertencia de deprecación de TestClient. Node: dos pruebas aprobadas y sintaxis correcta. Se comprobó la comparación con el oráculo ATS usando observaciones controladas, el rechazo de un importe incorrecto y la descarga de prueba. La generación ATS con servicios reales y el ZIP correspondiente siguen pendientes.
 - **Disponibilidad.** La rama remota de Juan seguía en `c565708`. El host consultado no respondió en los puertos de Timba, Ollama y SearXNG. Faltaban el socket rootless, Docker, OpenCode y las variables `TIMBA_RUNTIME_FACTORY` y `TIMBA_M05_DEPLOYMENT`. Juan es responsable de desplegar y operar la infraestructura. La comprobación no alcanza su computador.
