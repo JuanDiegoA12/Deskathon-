@@ -42,9 +42,15 @@ python -m timba --db timba.sqlite3 cancel ID_DEL_PROYECTO
 
 ## Ejecución real y pruebas
 
-La API predeterminada guarda las solicitudes en cola. La composición real todavía debe integrarse con los componentes de Juan. Para iniciar una ejecución confiable al crear un proyecto, integra `create_app(store, orchestrator=...)` o usa la CLI con una fábrica explícita. Un proceso que se reinicia puede reanudar el proyecto desde el último checkpoint mediante `run`.
+La API predeterminada guarda solicitudes en cola. Configura los cinco agentes concretos mediante [create_specialized_agents](timba/specialized.py) en una fábrica local de confianza. Pasa las implementaciones de `ModelProvider`, `BuildRunner` y `TestRunner` del runtime autorizado de Juan, además del buscador. Usa la fábrica con `run ID_DEL_PROYECTO --agents tu_modulo:fabrica` o integra `create_app(store, orchestrator=...)` para iniciar el flujo desde HTTP.
 
-Los mocks viven únicamente en `tests/`. `python -m pytest -q` cubre el recorrido simulado, los puertos locales, la persistencia y los flujos HTTP y CLI sin usar proveedores ni APIs externas. Consulta [PROGRESS.md](PROGRESS.md) para ver el estado verificado.
+**Privacidad.** Declara `PrivacyPolicy(model_is_local=True, runners_are_local=True, public_search_topics=("conciliación contable",))` solamente si comprobaste que el modelo y los ejecutores son locales y que el tema está autorizado para búsqueda pública. Los valores por defecto bloquean proveedores sin clasificar. Para datos públicos aprobados explícitamente, `external_model_projects` y `external_runner_projects` autorizan por separado los UUID de esos proyectos. Mantén ambas listas vacías para proyectos privados. El buscador recibe temas públicos exactos y términos de categoría, sin el texto original del proyecto.
+
+**Búsqueda.** Usa `SearxngSearchProvider(endpoint=...)` con el endpoint HTTPS de una instancia autorizada sin costo y con formato JSON habilitado. Elegimos SearXNG porque permite consultar varios motores, mientras que MediaWiki se limita al wiki configurado. Los motores de la instancia pueden recibir las consultas. No hay instancia pública predeterminada. Opcionalmente, `PublicSourceReader(allowed_hosts=(...,))` lee fuentes de hosts exactos permitidos. El lector rechaza redirecciones, valida DNS e IP pública y aplica límites de tamaño y tiempo. Usa una lista vacía si no se autoriza lectura de páginas. [API de SearXNG](https://docs.searxng.org/dev/search_api.html) · [API de búsqueda de MediaWiki](https://www.mediawiki.org/wiki/API:Search)
+
+**Entorno.** Inyecta `EnvironmentExplorer(resources=..., systems=...)` con archivos individuales y sistemas explícitamente autorizados. Cada declaración puede limitarse a un UUID de proyecto. La lectura de metadatos requiere seleccionar `csv_header` o `json_schema`. El inventario devuelve identificadores, formatos y nombres o tipos permitidos, sin rutas ni filas.
+
+Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el recorrido, las restricciones de red y privacidad mediante fixtures y los flujos HTTP y CLI. Consulta [PROGRESS.md](PROGRESS.md) para ver qué se verificó en esta entrega.
 
 ## Skills de Codex
 

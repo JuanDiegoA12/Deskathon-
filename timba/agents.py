@@ -1,10 +1,10 @@
-"""Five specialization interfaces. Composition lives outside the orchestrator."""
+"""Five business roles and an internal compatibility port for repairs."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from .contracts import AgentResult, AgentRole, AgentTask
+from .contracts import AgentResult, AgentRole, AgentTask, ErrorCode, Failure, RuntimeFailure
 
 CancellationCheck = Callable[[], bool]
 
@@ -13,6 +13,13 @@ class Agent(Protocol):
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         """Produce a validated result and check cancellation before external work."""
         ...
+
+
+class AnalystAgent(Agent, Protocol):
+    """Extract requirements, constraints and indispensable missing facts."""
+
+    @property
+    def role(self) -> Literal[AgentRole.ANALYST]: ...
 
 
 class ResearchAgent(Agent, Protocol):
@@ -57,6 +64,10 @@ class AgentSet:
     builder: BuildAgent
     validator: ValidationAgent
     repairer: RepairAgent
+    analyst: AnalystAgent | None = None
 
     def for_role(self, role: AgentRole) -> Agent:
-        return getattr(self, role.value)
+        agent = getattr(self, role.value)
+        if agent is None:
+            raise RuntimeFailure(Failure(code=ErrorCode.UNAVAILABLE, message="El rol solicitado no está configurado."))
+        return agent

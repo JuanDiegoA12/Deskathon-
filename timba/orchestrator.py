@@ -12,16 +12,18 @@ from .contracts import (
 from .storage import ProjectConflict, SQLiteStore
 
 NEXT_STAGE = {
+    Stage.ANALYZING: Stage.RESEARCHING,
     Stage.RESEARCHING: Stage.DESIGNING,
     Stage.DESIGNING: Stage.BUILDING,
     Stage.BUILDING: Stage.VALIDATING,
     Stage.REPAIRING: Stage.VALIDATING,
 }
 INPUT_ROLES = {
-    Stage.RESEARCHING: (),
-    Stage.DESIGNING: (AgentRole.RESEARCHER,),
+    Stage.ANALYZING: (),
+    Stage.RESEARCHING: (AgentRole.ANALYST,),
+    Stage.DESIGNING: (AgentRole.ANALYST, AgentRole.RESEARCHER),
     Stage.BUILDING: (AgentRole.RESEARCHER, AgentRole.ARCHITECT),
-    Stage.VALIDATING: (),
+    Stage.VALIDATING: (AgentRole.ARCHITECT,),
     Stage.REPAIRING: (AgentRole.ARCHITECT, AgentRole.VALIDATOR),
 }
 MAX_REPAIRS = 2
@@ -39,7 +41,8 @@ def _candidate(state: ProjectState) -> list[str]:
 def _make_task(state: ProjectState) -> AgentTask:
     inputs: JsonData = {
         "results": {
-            role.value: state.results[role].model_dump(mode="json") for role in INPUT_ROLES[state.stage]
+            role.value: state.results[role].model_dump(mode="json")
+            for role in INPUT_ROLES[state.stage] if role in state.results
         }
     }
     if state.stage in {Stage.VALIDATING, Stage.REPAIRING}:
@@ -69,7 +72,8 @@ class Orchestrator:
             state = self.store.get(project_id)
             try:
                 if state.stage == Stage.QUEUED:
-                    state = self.store.transition(state, Stage.RESEARCHING, "stage_started")
+                    first = Stage.ANALYZING if self.agents.analyst is not None else Stage.RESEARCHING
+                    state = self.store.transition(state, first, "stage_started")
                 while state.stage not in TERMINAL_STAGES:
                     task = _make_task(state)
                     result = self._invoke(task)
@@ -122,6 +126,13 @@ class Orchestrator:
             changes["error"] = result.error
             data["error_code"] = result.error.code.value
             return self.store.transition(state, Stage.FAILED, "project_failed", data=data, changes=changes)
+        if task.role == AgentRole.ANALYST and result.outputs.get("missing_indispensable"):
+            changes["error"] = Failure(
+                code=ErrorCode.INVALID_INPUT,
+                message="Falta información indispensable para definir el proyecto.",
+            )
+            data["error_code"] = ErrorCode.INVALID_INPUT.value
+            return self.store.transition(state, Stage.FAILED, "requirements_incomplete", data=data, changes=changes)
         if result.validation is not None:
             return self._record_validation(state, result.validation, data, changes)
         return self.store.transition(

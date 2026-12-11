@@ -141,6 +141,7 @@ class TestRunner(Protocol):
 
 class Stage(StrEnum):
     QUEUED = "queued"
+    ANALYZING = "analyzing"
     RESEARCHING = "researching"
     DESIGNING = "designing"
     BUILDING = "building"
@@ -152,6 +153,7 @@ class Stage(StrEnum):
 
 
 class AgentRole(StrEnum):
+    ANALYST = "analyst"
     RESEARCHER = "researcher"
     ARCHITECT = "architect"
     BUILDER = "builder"
@@ -160,6 +162,7 @@ class AgentRole(StrEnum):
 
 
 STAGE_ROLE = {
+    Stage.ANALYZING: AgentRole.ANALYST,
     Stage.RESEARCHING: AgentRole.RESEARCHER,
     Stage.DESIGNING: AgentRole.ARCHITECT,
     Stage.BUILDING: AgentRole.BUILDER,
