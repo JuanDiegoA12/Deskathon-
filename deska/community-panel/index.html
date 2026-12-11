@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Timba y Desarrollo</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="/__deska/sdk.js"></script>
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Timba y Desarrollo</h1>
+    <p id="notice" role="status" aria-live="polite"></p>
+    <form id="request">
+      <label for="brief">¿Qué software necesitas?</label>
+      <textarea id="brief" rows="3" maxlength="1200" required></textarea>
+      <label class="confirmation"><input type="checkbox" id="public" required> Esta descripción es pública y puede leerse desde las tareas conectadas a Deska.</label>
+      <button type="submit">Registrar solicitud</button>
+    </form>
+    <section>
+      <h2>Solicitudes</h2>
+      <label for="requests">Selecciona una solicitud</label>
+      <select id="requests"></select>
+      <div class="actions">
+        <button type="button" id="export" disabled>Guardar solicitud</button>
+        <button type="button" id="remove" disabled>Quitar del panel</button>
+      </div>
+      <label for="snapshot">Importar estado de Timba</label>
+      <input type="file" id="snapshot" accept=".json,application/json">
+      <div id="status"></div>
+    </section>
+  </main>
+</body>
+</html>

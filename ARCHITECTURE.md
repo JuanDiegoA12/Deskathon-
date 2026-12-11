@@ -2,7 +2,12 @@
 
 ## Componentes y flujo
 
-Pendiente de verificación en el checkout del producto. Documentar aquí los puntos de entrada, los componentes reales, sus responsabilidades y el flujo entre ellos. Enlazar los archivos fuente que respalden el mapa.
+- El [núcleo compartido](timba/contracts.py) define DTO y puertos para el orquestador.
+- El [router](timba/runtime/models.py) decide el proveedor con prioridad de privacidad y presupuesto de USD 0.
+- El [adaptador OpenCode](timba/runtime/builder.py) prepara artefactos. Requiere un ejecutor aislado y una verificación de gratuidad.
+- El [validador](timba/runtime/validation.py) verifica el artefacto Python y delega pytest al [sandbox Docker](timba/runtime/sandbox.py).
+- El [Community Panel](deska/community-panel/panel.json) de Juan expone acciones MCP y usa el [intercambio local](timba/runtime/deska.py) para integrarse con la entrada independiente de Timba.
+- La composición FastAPI y el orquestador pertenecen a Matu. Los resultados comprobados de esta rama se registran en [JUAN_PROGRESS.md](JUAN_PROGRESS.md).
 
 ## Decisiones de diseño
 

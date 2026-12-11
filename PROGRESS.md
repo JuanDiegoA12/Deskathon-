@@ -2,15 +2,11 @@
 
 ## Objetivo actual
 
-Abrir el checkout compartido en una rama de trabajo y comprobar el recorrido más corto desde una solicitud hasta una entrega verificable.
+Integrar los puertos del runtime de Juan con el núcleo de Matu para completar el recorrido desde una solicitud hasta una entrega validada.
 
 ## Estado vigente
 
-- **Implementado.** En esta carpeta se preparó la configuración de desarrollo de Codex para Timba. El estado funcional del producto está pendiente de comprobación.
-- **Últimas pruebas.** Validación estática de la configuración y de las Skills. La versión local de Codex aceptó las claves del límite de subagentes y esfuerzo predeterminado. Activación efectiva de los perfiles y pruebas del producto pendientes.
-- **Bloqueos.** Git no reconoce esta carpeta como checkout. No hay código, documentación original del producto ni una rama que inspeccionar aquí. Deska MCP no está expuesto en el catálogo de herramientas de esta sesión.
-- **Decisiones pendientes.** Contrastar diseño aprobado y comandos de arranque con el código. Verificar desde el checkout del equipo si la app carga los TOML y los perfiles.
-- **Dependencias con Juan.** Contrastar los contratos de Model Router, OpenCode runner, sandbox y validadores con sus implementaciones y pruebas.
-- **Siguiente tarea.** Abrir el checkout en una rama distinta de `main`, integrar esta configuración conservando las instrucciones del equipo y ejecutar la prueba disponible más corta del flujo principal coordinando los límites con Juan.
-
-Actualizar esta entrada tras cada hito con resultados observados y una próxima tarea. Mantener aquí solo el estado vigente y usar Git para el historial.
+- **Implementado.** El checkout `feature/matu-core` incluye los contratos compartidos, el router y sus proveedores, el adaptador OpenCode, el sandbox Docker, los validadores y el Community Panel de Deska con acciones MCP e intercambio local.
+- **Últimas pruebas.** 28 pruebas aprobadas sin servicios externos y dos integraciones omitidas por defecto. La inferencia con Ollama local pasó en una ejecución opt-in separada.
+- **Bloqueos.** Docker devolvió un error de permisos del socket. OpenCode requiere un ejecutor aislado con gratuidad verificada. La prueba de Deska Desktop y la composición del orquestador están pendientes.
+- **Siguiente tarea.** Confirmar la ejecución real en Docker rootless e inyectar los puertos en el núcleo. El inventario, las decisiones, los comandos y las comprobaciones se mantienen en [JUAN_PROGRESS.md](JUAN_PROGRESS.md).

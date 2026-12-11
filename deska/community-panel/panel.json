@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "id": "timba-factory",
+  "name": "Timba y Desarrollo",
+  "version": "0.1.0",
+  "description": "Registra solicitudes públicas y consulta estados de Timba importados desde la fábrica.",
+  "author": "Timba y Desarrollo",
+  "category": "dev",
+  "permissions": [
+    "agent"
+  ],
+  "sdk": 8,
+  "contributes": {
+    "panel": {
+      "entry": "index.html",
+      "size": {
+        "width": 460,
+        "height": 600
+      }
+    }
+  },
+  "agent": {
+    "summary": "Registra solicitudes públicas de software y muestra estados de Timba importados por la persona.",
+    "actions": [
+      {
+        "name": "register_request",
+        "kind": "write",
+        "description": "Registra una solicitud pública en el panel. Recibe un UUID y un resumen público confirmado.",
+        "input": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "brief": {
+              "type": "string",
+              "maxLength": 1200
+            },
+            "public": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "request_id",
+            "brief",
+            "public"
+          ]
+        }
+      },
+      {
+        "name": "read_request",
+        "kind": "read",
+        "description": "Lee el resumen público de una solicitud local por UUID.",
+        "input": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "maxLength": 36
+            }
+          },
+          "required": [
+            "request_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "found": {
+              "type": "boolean"
+            },
+            "brief": {
+              "type": "string",
+              "maxLength": 1200
+            }
+          },
+          "required": [
+            "found",
+            "brief"
+          ]
+        }
+      },
+      {
+        "name": "read_status",
+        "kind": "read",
+        "description": "Consulta el último estado importado, el progreso, la validación y el consumo registrado de una solicitud.",
+        "input": {
+          "type": "object",
+          "properties": {
+            "request_id": {
+              "type": "string",
+              "maxLength": 36
+            }
+          },
+          "required": [
+            "request_id"
+          ]
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "found": {
+              "type": "boolean"
+            },
+            "project_id": {
+              "type": "string",
+              "maxLength": 36
+            },
+            "stage": {
+              "type": "string",
+              "maxLength": 20
+            },
+            "progress": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "maxItems": 25
+            },
+            "accepted_artifacts": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "maxItems": 20
+            },
+            "error_code": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "checks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "maxItems": 10
+            },
+            "provider": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "model": {
+              "type": "string",
+              "maxLength": 120
+            },
+            "prompt_tokens": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "completion_tokens": {
+              "type": "string",
+              "maxLength": 30
+            },
+            "cost_usd": {
+              "type": "string",
+              "maxLength": 30
+            }
+          },
+          "required": [
+            "found",
+            "project_id",
+            "stage",
+            "progress",
+            "accepted_artifacts",
+            "error_code",
+            "checks",
+            "provider",
+            "model",
+            "prompt_tokens",
+            "completion_tokens",
+            "cost_usd"
+          ]
+        }
+      },
+      {
+        "name": "list_apps",
+        "kind": "read",
+        "description": "Lista las referencias de artefactos aceptados en los estados completados importados.",
+        "input": {
+          "type": "object"
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "apps": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "project_id": {
+                    "type": "string",
+                    "maxLength": 36
+                  },
+                  "artifact_ref": {
+                    "type": "string",
+                    "maxLength": 160
+                  }
+                },
+                "required": [
+                  "project_id",
+                  "artifact_ref"
+                ]
+              },
+              "maxItems": 100
+            }
+          },
+          "required": [
+            "apps"
+          ]
+        }
+      }
+    ]
+  }
+}
