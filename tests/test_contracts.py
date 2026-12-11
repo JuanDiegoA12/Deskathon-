@@ -60,3 +60,43 @@ def test_agent_result_requires_coherent_outcome():
     with pytest.raises(ValidationError):
         ValidationResult(passed=True, repairable=True)
     assert not ValidationResult(passed=False, checks=["pruebas fallidas"]).repairable
+
+
+def test_project_state_cannot_publish_unvalidated_artifacts():
+    from datetime import UTC, datetime
+
+    from timba.contracts import ProjectState
+
+    now = datetime.now(UTC)
+    with pytest.raises(ValidationError):
+        ProjectState(
+            id=uuid4(), brief="Verificar el resultado", stage=Stage.FAILED,
+            created_at=now, updated_at=now, accepted_artifacts=["artifact:unvalidated"],
+            error=Failure(code=ErrorCode.VALIDATION_FAILED, message="Validación negativa."),
+        )
+
+
+def test_repaired_artifact_requires_validation_of_the_current_attempt():
+    from datetime import UTC, datetime
+    from uuid import uuid5
+
+    from timba.contracts import ProjectState
+
+    project_id = uuid4()
+    now = datetime.now(UTC)
+    results = {
+        AgentRole.REPAIRER: AgentResult(
+            operation_id=uuid5(project_id, "repairing:1"), role=AgentRole.REPAIRER,
+            ok=True, artifact_refs=["artifact:repaired"],
+        ),
+        AgentRole.VALIDATOR: AgentResult(
+            operation_id=uuid5(project_id, "validating:0"), role=AgentRole.VALIDATOR,
+            ok=True, validation=ValidationResult(passed=True),
+        ),
+    }
+    with pytest.raises(ValidationError):
+        ProjectState(
+            id=project_id, brief="Comprobar qué versión fue validada", stage=Stage.COMPLETED,
+            repairs=1, created_at=now, updated_at=now, accepted_artifacts=["artifact:repaired"],
+            results=results,
+        )

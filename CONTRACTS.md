@@ -18,7 +18,7 @@ Los timeouts son segundos positivos con máximo de 3600. Cada adaptador debe hac
 ## Errores y validación
 
 - Las solicitudes y respuestas inválidas producen `pydantic.ValidationError` al construir o validar su DTO.
-- Los adaptadores comunican fallos esperados con `RuntimeFailure(Failure(code=…, message=…, retryable=…))`. Códigos: `unavailable`, `quota_exhausted`, `timeout`, `invalid_input`, `invalid_output`, `cancelled`, `execution_failed` y `validation_failed`. El mensaje debe ser apto para clientes y excluir secretos, trazas, comandos y datos privados.
+- Los adaptadores comunican fallos esperados con `RuntimeFailure(Failure(code=…, message=…, retryable=…))`. Los códigos son `unavailable`, `quota_exhausted`, `timeout`, `invalid_input`, `invalid_output`, `cancelled`, `execution_failed` y `validation_failed`. El mensaje debe ser apto para clientes y excluir secretos, trazas, comandos y datos privados.
 - `retryable` describe el fallo para el consumidor. El núcleo no promete reintentos de infraestructura automáticos. El presupuesto de reparaciones se aplica a validaciones negativas reparables, no a fallos de cuota o conectividad.
 - Una validación ejecutada que encuentre defectos devuelve `ValidationResult(passed=False, …)`. Un fallo para ejecutar la validación se comunica como `RuntimeFailure`.
 
@@ -27,7 +27,7 @@ Los timeouts son segundos positivos con máximo de 3600. Cada adaptador debe hac
 - `AgentTask` lleva `operation_id`, `project_id`, `stage`, `brief`, contador `attempt` de 0 a 2 e `inputs` JSON. La propiedad `role` deriva de la etapa. La construcción inicial usa 0 y las reparaciones usan 1 o 2.
 - `AgentResult` devuelve el mismo `operation_id`, el rol y `ok`. Un fallo incluye `error`. Construcción y reparación exitosas incluyen `artifact_refs`. Una validación ejecutada correctamente incluye un `ValidationResult` incluso cuando `passed=False`.
 - `ProjectState` contiene UUID, solicitud, etapa, contador de reparaciones, revisión, fechas y el último resultado por rol. `accepted_artifacts` identifica únicamente artefactos aceptados por la validación. `ProjectEvent` contiene UUID del proyecto, secuencia, fecha, tipo, etapa y datos JSON. La secuencia es local al proyecto y empieza en 0.
-- Etapas de trabajo: `researching`, `designing`, `building`, `validating`, `repairing`. Estados de proyecto restantes: `queued`, `completed`, `failed`, `cancelled`.
+- Las etapas de trabajo son `researching`, `designing`, `building`, `validating`, `repairing`. Los demás estados del proyecto son `queued`, `completed`, `failed`, `cancelled`.
 
 ## Ejemplos para el runtime
 
@@ -52,3 +52,9 @@ rejected = ValidationResult(
     passed=False, repairable=True, checks=["No se verificó el cálculo esperado."]
 )
 ```
+
+## Composición de agentes y reanudación
+
+[timba/agents.py](timba/agents.py) define `ResearchAgent`, `ArchitectureAgent`, `BuildAgent`, `ValidationAgent` y `RepairAgent`. Cada uno expone `role` y `run(task: AgentTask, *, is_cancelled: Callable[[], bool]) -> AgentResult`. El orquestador conserva el UUID de operación de una etapa y su intento cuando la reanuda. Los agentes consultan la cancelación antes de iniciar trabajo y durante operaciones que puedan interrumpir.
+
+En `AgentTask.inputs`, `results` contiene los resultados previos pertinentes, indexados por rol. `artifact_refs` contiene la última versión candidata al validar o reparar. El núcleo acepta únicamente referencias candidatas aprobadas por una validación del mismo intento. Si el validador cambia las referencias de entrada, su resultado se rechaza. Los errores de ejecución preservan un código y un mensaje seguro, sin entregar artefactos.

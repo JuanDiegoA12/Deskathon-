@@ -1,0 +1,142 @@
+"""Deterministic workflow over persisted project checkpoints."""
+
+from uuid import UUID
+
+from pydantic import ValidationError
+
+from .agents import AgentSet
+from .contracts import (
+    AgentResult, AgentRole, AgentTask, ErrorCode, Failure, JsonData, ProjectState,
+    RuntimeFailure, Stage, TERMINAL_STAGES, ValidationResult, operation_id_for,
+)
+from .storage import ProjectConflict, SQLiteStore
+
+NEXT_STAGE = {
+    Stage.RESEARCHING: Stage.DESIGNING,
+    Stage.DESIGNING: Stage.BUILDING,
+    Stage.BUILDING: Stage.VALIDATING,
+    Stage.REPAIRING: Stage.VALIDATING,
+}
+INPUT_ROLES = {
+    Stage.RESEARCHING: (),
+    Stage.DESIGNING: (AgentRole.RESEARCHER,),
+    Stage.BUILDING: (AgentRole.RESEARCHER, AgentRole.ARCHITECT),
+    Stage.VALIDATING: (),
+    Stage.REPAIRING: (AgentRole.ARCHITECT, AgentRole.VALIDATOR),
+}
+MAX_REPAIRS = 2
+
+
+class ProjectBusy(ProjectConflict):
+    pass
+
+
+def _candidate(state: ProjectState) -> list[str]:
+    role = AgentRole.REPAIRER if AgentRole.REPAIRER in state.results else AgentRole.BUILDER
+    return state.results[role].artifact_refs
+
+
+def _make_task(state: ProjectState) -> AgentTask:
+    inputs: JsonData = {
+        "results": {
+            role.value: state.results[role].model_dump(mode="json") for role in INPUT_ROLES[state.stage]
+        }
+    }
+    if state.stage in {Stage.VALIDATING, Stage.REPAIRING}:
+        inputs["artifact_refs"] = _candidate(state)
+    return AgentTask(
+        operation_id=operation_id_for(state.id, state.stage, state.repairs),
+        project_id=state.id,
+        stage=state.stage,
+        brief=state.brief,
+        attempt=state.repairs,
+        inputs=inputs,
+    )
+
+
+class Orchestrator:
+    def __init__(self, store: SQLiteStore, agents: AgentSet):
+        self.store = store
+        self.agents = agents
+
+    def run(self, project_id: UUID) -> ProjectState:
+        state = self.store.get(project_id)
+        if state.stage in TERMINAL_STAGES:
+            return state
+        with self.store.execution(project_id) as acquired:
+            if not acquired:
+                raise ProjectBusy("El proyecto ya tiene una ejecución activa.")
+            state = self.store.get(project_id)
+            try:
+                if state.stage == Stage.QUEUED:
+                    state = self.store.transition(state, Stage.RESEARCHING, "stage_started")
+                while state.stage not in TERMINAL_STAGES:
+                    task = _make_task(state)
+                    result = self._invoke(task)
+                    state = self._record(state, task, result)
+                return state
+            except ProjectConflict:
+                state = self.store.get(project_id)
+                if state.stage == Stage.CANCELLED:
+                    return state
+                raise
+
+    def _invoke(self, task: AgentTask) -> AgentResult:
+        def cancelled() -> bool:
+            return self.store.get(task.project_id).stage == Stage.CANCELLED
+
+        if cancelled():
+            return self._failure(task, ErrorCode.CANCELLED, "Proyecto cancelado.")
+        artifact_refs = tuple(task.inputs["artifact_refs"]) if task.stage == Stage.VALIDATING else ()
+        try:
+            agent = self.agents.for_role(task.role)
+            raw = agent.run(task, is_cancelled=cancelled)
+            result = AgentResult.model_validate(raw.model_dump() if isinstance(raw, AgentResult) else raw)
+        except RuntimeFailure as exc:
+            return AgentResult(operation_id=task.operation_id, role=task.role, ok=False, error=exc.failure)
+        except TimeoutError:
+            return self._failure(task, ErrorCode.TIMEOUT, "El agente excedió el tiempo permitido.")
+        except (ValidationError, ValueError):
+            return self._failure(task, ErrorCode.INVALID_OUTPUT, "El agente devolvió datos inválidos.")
+        except Exception:
+            return self._failure(task, ErrorCode.EXECUTION_FAILED, "No se pudo ejecutar el agente.")
+        if task.stage == Stage.VALIDATING and task.inputs.get("artifact_refs") != list(artifact_refs):
+            return self._failure(task, ErrorCode.INVALID_OUTPUT, "La validación modificó las referencias candidatas.")
+        if result.operation_id != task.operation_id or result.role != task.role:
+            return self._failure(task, ErrorCode.INVALID_OUTPUT, "El resultado no corresponde a la tarea.")
+        return result
+
+    @staticmethod
+    def _failure(task: AgentTask, code: ErrorCode, message: str) -> AgentResult:
+        return AgentResult(
+            operation_id=task.operation_id, role=task.role, ok=False,
+            error=Failure(code=code, message=message),
+        )
+
+    def _record(self, state: ProjectState, task: AgentTask, result: AgentResult) -> ProjectState:
+        data: JsonData = {"role": result.role.value, "operation_id": str(task.operation_id), "attempt": task.attempt}
+        changes = {"results": {**state.results, result.role: result}}
+        if result.error is not None:
+            if result.error.code == ErrorCode.CANCELLED:
+                return self.store.cancel(state.id)
+            changes["error"] = result.error
+            data["error_code"] = result.error.code.value
+            return self.store.transition(state, Stage.FAILED, "project_failed", data=data, changes=changes)
+        if result.validation is not None:
+            return self._record_validation(state, result.validation, data, changes)
+        return self.store.transition(
+            state, NEXT_STAGE[state.stage], "stage_completed", data=data, changes=changes
+        )
+
+    def _record_validation(
+        self, state: ProjectState, validation: ValidationResult, data: JsonData, changes: dict,
+    ) -> ProjectState:
+        if validation.passed:
+            changes["accepted_artifacts"] = _candidate(state)
+            return self.store.transition(state, Stage.COMPLETED, "project_completed", data=data, changes=changes)
+        if validation.repairable and state.repairs < MAX_REPAIRS:
+            changes["repairs"] = state.repairs + 1
+            return self.store.transition(state, Stage.REPAIRING, "repair_requested", data=data, changes=changes)
+        changes["error"] = Failure(code=ErrorCode.VALIDATION_FAILED, message="La validación rechazó los artefactos.")
+        data["error_code"] = ErrorCode.VALIDATION_FAILED.value
+        return self.store.transition(state, Stage.FAILED, "project_failed", data=data, changes=changes)

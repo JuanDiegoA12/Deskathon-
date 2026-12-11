@@ -1,22 +1,23 @@
 # Arquitectura
 
-## Componentes y flujo
+## Componentes del núcleo
 
-Pendiente de verificación en el checkout del producto. Documentar aquí los puntos de entrada, los componentes reales, sus responsabilidades y el flujo entre ellos. Enlazar los archivos fuente que respalden el mapa.
+| Componente | Responsabilidad |
+| --- | --- |
+| [Contratos](timba/contracts.py) | DTO Pydantic y puertos para modelos, búsqueda, generación y validación técnica. |
+| [Agentes](timba/agents.py) | Interfaces para investigación, arquitectura, construcción, validación y reparación. |
+| [Orquestador](timba/orchestrator.py) | Ejecuta una máquina de estados explícita y solo entrega artefactos aprobados por el validador. |
+| [SQLite](timba/storage.py) | Guarda revisiones y eventos por proyecto en una transacción. |
+| [API](timba/api.py) y [CLI](timba/cli.py) | Exponen creación, consulta, eventos, resultado y cancelación. La CLI también ejecuta o reanuda con composición explícita. |
 
-## Decisiones de diseño
+## Flujo
 
-Registrar solo decisiones confirmadas que cambien cómo se trabaja en el sistema. Incluir la razón y la evidencia. Los detalles de las interfaces se mantienen en [CONTRACTS.md](CONTRACTS.md).
+Al crear un proyecto se guarda en `queued`. El orquestador pasa por `researching`, `designing`, `building` y `validating`. Si la validación aprueba, pasa a `completed`. Si el rechazo es reparable, entra en `repairing` y vuelve a validar los artefactos corregidos. Hay un máximo de dos reparaciones por proyecto. Un fallo definitivo termina en `failed`. La cancelación termina en `cancelled`.
 
-## Flujo de referencia aprobado
+## Consistencia y recuperación
 
-Este flujo describe el diseño acordado. La evidencia del estado implementado se mantiene en [PROGRESS.md](PROGRESS.md).
-
-1. La interfaz web recibe la necesidad y consulta el estado a través de FastAPI.
-2. El orquestador coordina la investigación, el descubrimiento autorizado, el diseño, la generación y la validación. El estado persistente permite seguir la ejecución y recuperar su contexto.
-3. El runtime resuelve modelos y proveedores, ejecuta la generación y coordina la validación técnica en el sandbox. El orquestador consume sus resultados mediante contratos estructurados.
-4. La entrega expone los resultados verificados. Deska y MCP pueden integrar el flujo cuando se comprueben sus capacidades. La fábrica conserva una entrada independiente de Deska.
-
-## Dependencias entre componentes
-
-La lógica de estados pertenece al orquestador. El runtime encapsula proveedores, Model Router, runner, sandbox y validadores detrás de interfaces compartidas. El diseño del núcleo debe seguir siendo utilizable al cambiar de proveedor o dominio. Los puntos exactos de integración se registran en [CONTRACTS.md](CONTRACTS.md) con su evidencia en código.
+- La revisión del proyecto y la secuencia de sus eventos se incrementan juntas. Cada transición valida la revisión anterior. SQLite guarda el estado y el evento en una misma transacción.
+- Un bloqueo por proyecto coordina ejecutores locales en POSIX. El orquestador no mantiene una transacción SQLite abierta durante una llamada al agente.
+- Al reiniciar, la ejecución explícita reanuda desde la última etapa guardada. Si el proceso se interrumpió durante una llamada, la etapa usa el mismo UUID de operación para que su adaptador pueda deduplicar el trabajo.
+- La cancelación se persiste de inmediato y el agente puede consultarla cooperativamente. Los resultados tardíos de una etapa preexistente se descartan. Cualquier operación externa en curso depende del timeout y de la cancelación que implemente el adaptador.
+- Los adaptadores de prueba se encuentran en `tests/`. Para iniciar trabajo real, el operador suministra una composición `AgentSet` de confianza. La selección de modelos, OpenCode y el sandbox pertenecen al runtime de Juan. Las interfaces están en [CONTRACTS.md](CONTRACTS.md).

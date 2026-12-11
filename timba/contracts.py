@@ -1,24 +1,28 @@
 """Contratos públicos entre el núcleo y el runtime de Timba."""
 
+import json
 from enum import StrEnum
 from typing import Annotated, Protocol, runtime_checkable
-from uuid import UUID
+from uuid import UUID, uuid5
 
 from pydantic import (
     AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, JsonValue,
     StringConstraints, model_validator,
 )
 
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+def utf8_text(value: str) -> str:
+    value.encode("utf-8")
+    return value
+
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1), AfterValidator(utf8_text)]
 Timeout = Annotated[float, Field(gt=0, le=3600, allow_inf_nan=False)]
 RepairCount = Annotated[int, Field(ge=0, le=2)]
 
 
 def finite_json_data(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
     """Reject non-standard JSON before crossing a persistence boundary."""
-    import json
-
-    json.dumps(value, allow_nan=False)
+    json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
     return value
 
 
@@ -165,6 +169,10 @@ STAGE_ROLE = {
 TERMINAL_STAGES = frozenset({Stage.COMPLETED, Stage.FAILED, Stage.CANCELLED})
 
 
+def operation_id_for(project_id: UUID, stage: Stage, attempt: int) -> UUID:
+    return uuid5(project_id, f"{stage}:{attempt}")
+
+
 class AgentTask(Contract):
     operation_id: UUID
     project_id: UUID
@@ -220,6 +228,31 @@ class ProjectState(Contract):
     results: dict[AgentRole, AgentResult] = Field(default_factory=dict)
     accepted_artifacts: list[Text] = Field(default_factory=list)
     error: Failure | None = None
+
+    @model_validator(mode="after")
+    def valid_delivery(self):
+        if (self.stage in {Stage.FAILED, Stage.CANCELLED}) != (self.error is not None):
+            raise ValueError("Only failed and cancelled projects carry a terminal error")
+        if self.stage == Stage.COMPLETED:
+            validator = self.results.get(AgentRole.VALIDATOR)
+            candidate_stage = Stage.REPAIRING if self.repairs else Stage.BUILDING
+            candidate = self.results.get(STAGE_ROLE[candidate_stage])
+            if (
+                validator is None
+                or validator.role != AgentRole.VALIDATOR
+                or validator.operation_id != operation_id_for(self.id, Stage.VALIDATING, self.repairs)
+                or validator.validation is None
+                or not validator.validation.passed
+                or candidate is None
+                or candidate.role != STAGE_ROLE[candidate_stage]
+                or candidate.operation_id != operation_id_for(self.id, candidate_stage, self.repairs)
+                or self.accepted_artifacts != candidate.artifact_refs
+                or not self.accepted_artifacts
+            ):
+                raise ValueError("Completed projects require the validated artifact references")
+        elif self.accepted_artifacts:
+            raise ValueError("Only completed projects can deliver artifact references")
+        return self
 
 
 class ProjectEvent(Contract):
