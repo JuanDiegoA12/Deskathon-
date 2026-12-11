@@ -145,7 +145,9 @@ class DockerSandbox:
 
     def _run_snapshot(self, context, snapshot, args, deadline, cancel):
         name = f"timba-{uuid4().hex}"
-        command = self.command(name, snapshot, args)
+        return self._run_container(context, name, self.command(name, snapshot, args), deadline, cancel)
+
+    def _run_container(self, context, name, command, deadline, cancel):
         prefix = ["--context", context]
         try:
             result = self._invoke([*prefix, *command], remaining(deadline), cancel)

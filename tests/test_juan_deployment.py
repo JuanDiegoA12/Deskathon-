@@ -1,0 +1,178 @@
+import json
+from threading import Event
+
+import pytest
+
+from timba.contracts import ErrorCode, RuntimeFailure
+from timba.runtime.process import ProcessResult
+
+MODEL = "opencode/big-pickle"
+
+
+def price_entry():
+    return {"id": "big-pickle", "owned_by": "opencode", "type": "chat",
+            "api": {"chat-completions": {"base_url": "https://opencode.ai/inference/openai/v1"}},
+            "cost": {"text": {"input": {"price": 0, "cache": {"read": 0, "write": 0}},
+                              "output": {"price": 0}}}}
+
+
+@pytest.mark.parametrize("change", ["valid", "missing", "paid", "wrong_owner", "wrong_api", "duplicate", "unknown"])
+def test_prices_fail_closed(change):
+    from timba.runtime.zen_price import ZeroPrice
+
+    row = price_entry()
+    catalog = {"data": [row]}
+    if change == "missing":
+        row["cost"]["text"].pop("output")
+    if change == "paid":
+        row["cost"]["text"]["input"]["cache"]["write"] = 0.1
+    if change == "wrong_owner":
+        row["owned_by"] = "other"
+    if change == "wrong_api":
+        row["api"]["chat-completions"]["base_url"] = "https://example.org"
+    if change == "duplicate":
+        catalog["data"].append(row)
+    model = "opencode/unknown" if change == "unknown" else MODEL
+    assert ZeroPrice(read=lambda: catalog)(model) is (change == "valid")
+
+
+def test_price_propagates_provider_unavailability_without_emitting_catalog():
+    from timba.runtime.zen_price import ZeroPrice
+
+    def failed():
+        raise TimeoutError("sensitive http message")
+
+    assert ZeroPrice(read=failed)(MODEL) is False
+
+
+def test_isolated_command_never_exposes_host_environment(tmp_path, monkeypatch):
+    from timba.runtime.opencode_docker import DockerOpenCode
+
+    binary = tmp_path / "opencode"
+    binary.write_bytes(b"operator binary")
+    monkeypatch.setenv("OPENCODE_API_KEY", "private")
+    image = "sha256:" + "a" * 64
+    runner = DockerOpenCode(tmp_path, image, binary, __import__("hashlib").sha256(binary.read_bytes()).hexdigest())
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    cmd = runner.command("isolated", seed, tmp_path / "relay.sock", ["--probe"])
+    assert cmd[cmd.index("--network") + 1] == "none"
+    assert cmd[cmd.index("--user") + 1] == "65534:65534"
+    assert cmd[cmd.index("--cap-drop") + 1] == "ALL"
+    assert cmd[cmd.index("--memory") + 1] == "512m"
+    assert cmd[cmd.index("--pids-limit") + 1] == "64"
+    assert "--read-only" in cmd and "no-new-privileges=true" in cmd
+    assert cmd[-1] == "--probe"
+    assert "docker.sock" not in repr(cmd) and "private" not in runner.sandbox._env.values()
+    assert "expected.json" not in repr(cmd) and "target=/seed,readonly" in repr(cmd)
+    assert "target=/opt/timba/relay.sock,readonly" in repr(cmd)
+
+
+def test_executor_validates_request_and_honors_preexisting_cancel(tmp_path):
+    import hashlib
+    from timba.runtime.opencode_docker import DockerOpenCode
+
+    binary = tmp_path / "opencode"
+    binary.write_bytes(b"trusted")
+    shutil_digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    runner = DockerOpenCode(tmp_path, "sha256:" + "a" * 64, binary, shutil_digest)
+    path = tmp_path / "stage"
+    path.mkdir()
+    event = Event()
+    event.set()
+    args = ["opencode", "run", "--model", MODEL, "--format", "json", "--standalone", "--", "Demo"]
+    with pytest.raises(RuntimeFailure) as error:
+        runner(args, path, 10, event)
+    assert error.value.failure.code == ErrorCode.CANCELLED
+    with pytest.raises(RuntimeFailure) as error:
+        runner(["opencode", "run", "injected"], path, 10, None)
+    assert error.value.failure.code == ErrorCode.INVALID_INPUT
+
+
+def test_result_rejects_escape_paths_and_requires_final_package(tmp_path):
+    import base64
+    from timba.runtime.opencode_docker import unpack_result
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    content = base64.b64encode(b"outcome").decode()
+    for lines in ("{}", 'TIMBA_ARTIFACTS:' + json.dumps({"../leak": content})):
+        with pytest.raises(RuntimeFailure):
+            unpack_result(ProcessResult(0, lines, ""), workspace)
+    assert not (tmp_path / "leak").exists()
+    result = unpack_result(ProcessResult(
+        0, '{"type":"step_finish"}\nTIMBA_ARTIFACTS:' + json.dumps({"app.py": content}), "",
+    ), workspace)
+    assert json.loads(result.stdout) == {"type": "step_finish"}
+    assert (workspace / "app.py").read_bytes() == b"outcome"
+
+
+def test_trusted_deployment_wires_ats_probes_unchanged(tmp_path, monkeypatch):
+    from timba.m05_runtime import _deployment
+    from timba.runtime import deployment
+    from tests.acceptance.ats_probes import ats_probes
+
+    monkeypatch.setenv("TIMBA_M05_DEPLOYMENT", "timba.runtime.deployment:create_deployment")
+    monkeypatch.setenv("FREE_ONLY", "true")
+    monkeypatch.setenv("MAX_COST_USD", "0")
+    monkeypatch.setenv("TIMBA_M05_ARTIFACT_ROOT", str(tmp_path))
+    monkeypatch.setenv("TIMBA_M05_DOCKER_IMAGE", "sha256:" + "a" * 64)
+    monkeypatch.setenv("TIMBA_M05_OPENCODE_BINARY", "/not-used")
+    monkeypatch.setenv("TIMBA_M05_OPENCODE_SHA256", "a" * 64)
+    monkeypatch.setattr(deployment, "DockerOpenCode", lambda *args: FakeExecutor())
+    monkeypatch.setattr(deployment, "ZeroPrice", lambda: lambda model: model == MODEL)
+    hooks = _deployment()
+    assert hooks.probes == ats_probes()
+    assert hooks.free_model_check(MODEL)
+    assert isinstance(hooks.isolated_execute, FakeExecutor)
+
+
+class FakeExecutor:
+    def preflight(self):
+        return None
+
+    def __call__(self, *args):
+        raise AssertionError("preflight must not run inference")
+
+
+def test_native_provider_free_quota_survives_unsuccessful_exit(tmp_path):
+    from uuid import uuid4
+    from timba.contracts import BuildRequest
+    from timba.runtime.artifacts import ArtifactStore
+    from timba.runtime.builder import BuildOptions, OpenCodeRunner
+
+    event = {"type": "error", "error": {"type": "provider.free-limit", "status": 429,
+                                        "message": "private response must not escape"}}
+    runner = OpenCodeRunner(
+        ArtifactStore(tmp_path), isolated_execute=lambda *args: ProcessResult(1, json.dumps(event), ""),
+        free_model_check=lambda model: True,
+    )
+    request = BuildRequest(operation_id=uuid4(), project_id=uuid4(), specification={"synthetic": True})
+    with pytest.raises(RuntimeFailure) as error:
+        runner.build(request, options=BuildOptions(public=True, external_allowed=True))
+    assert error.value.failure.code == ErrorCode.QUOTA_EXHAUSTED
+    assert "private" not in str(error.value)
+    assert not (tmp_path / str(request.project_id) / str(request.operation_id)).exists()
+
+
+@pytest.mark.parametrize("request_line", [
+    b"CONNECT example.org:443 HTTP/1.1\r\n\r\n",
+    b"CONNECT opencode.ai:80 HTTP/1.1\r\n\r\n",
+    b"GET https://opencode.ai/ HTTP/1.1\r\n\r\n",
+])
+def test_gateway_blocks_every_other_authority_and_method(tmp_path, monkeypatch, request_line):
+    import socket
+    from time import monotonic
+    from timba.runtime import opencode_docker
+
+    def outbound(_):
+        pytest.fail("No debe abrirse una conexión de salida")
+
+    monkeypatch.setattr(opencode_docker, "_open_https", outbound)
+    path = tmp_path / "proxy"
+    with opencode_docker._gateway(path, monotonic() + 5, None):
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(2)
+            client.connect(str(path))
+            client.sendall(request_line)
+            assert client.recv(1024).startswith(b"HTTP/1.1 403")

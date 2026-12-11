@@ -56,6 +56,32 @@ class _Operation(Contract):
     options: BuildOptions
 
 
+def _provider_failure(event: dict) -> RuntimeFailure:
+    error = event.get("error")
+    status = error.get("status") if isinstance(error, dict) else None
+    category = error.get("type") if isinstance(error, dict) else None
+    if status == 429 or category == "provider.free-limit":
+        return failure(ErrorCode.QUOTA_EXHAUSTED, "La cuota gratuita de OpenCode está agotada.", True)
+    if status in (408, 504):
+        return failure(ErrorCode.TIMEOUT, "OpenCode agotó el tiempo de respuesta del proveedor.", True)
+    if status in (401, 402, 403):
+        return failure(ErrorCode.UNAVAILABLE, "El proveedor rechazó el acceso gratuito de OpenCode.")
+    if isinstance(status, int) and status >= 500:
+        return failure(ErrorCode.UNAVAILABLE, "El proveedor de OpenCode no está disponible.", True)
+    return failure(ErrorCode.EXECUTION_FAILED, "OpenCode reportó un error de ejecución.")
+
+
+def _failed_process(stdout: str) -> RuntimeFailure:
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict) and event.get("type") == "error":
+            return _provider_failure(event)
+    return failure(ErrorCode.EXECUTION_FAILED, "OpenCode terminó con un código de error.")
+
+
 def parse_events(stdout: str) -> BuildReport:
     events = []
     values: dict[str, int | None] = {"prompt_tokens": None, "completion_tokens": None}
@@ -71,7 +97,7 @@ def parse_events(stdout: str) -> BuildReport:
             if not isinstance(name, str):
                 raise ValueError
             if name == "error":
-                raise failure(ErrorCode.EXECUTION_FAILED, "OpenCode reportó un error de ejecución.")
+                raise _provider_failure(event)
             if name not in _EVENTS:
                 continue
             events.append(name)
@@ -177,7 +203,7 @@ class OpenCodeRunner:
                     raise failure(ErrorCode.CANCELLED, "Construcción cancelada.")
                 remaining(deadline)
                 if result.exit_code:
-                    raise failure(ErrorCode.EXECUTION_FAILED, "OpenCode terminó con un código de error.")
+                    raise _failed_process(result.stdout)
                 report = parse_events(result.stdout)
                 files = tuple(path.relative_to(workspace).as_posix() for path in artifact_files(workspace))
                 if not files:

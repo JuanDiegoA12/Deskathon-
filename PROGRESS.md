@@ -1,5 +1,11 @@
 # Progreso
 
+## Fase 2 · Runtime de Juan
+
+- **Arranque real.** La composición `TrustedDeployment` carga las sondas ATS. Docker rootless, Ollama y SearXNG pasaron sus comprobaciones. Uvicorn en loopback devolvió un diagnóstico disponible bajo autenticación M10.
+- **Bloqueo.** OpenCode v2.5.1 llegó al proveedor con el precio cero confirmado, pero este devolvió HTTP 429 por cuota gratuita agotada. La demo ATS y la comprobación en Deska Desktop quedan pendientes.
+- **Evidencia.** 278 pruebas Pytest aprobadas y dos omitidas por defecto. Las dos integraciones opt-in y las dos pruebas del panel pasaron por separado. Consulta [configuración y próximos pasos](JUAN_PROGRESS.md#fase-2--activación-operativa-de-m05m10).
+
 ## M10 · Defensa en profundidad
 
 - **Fábrica.** Token Bearer local obligatorio, validación de cliente, Host y Origin, límite de cuerpo, errores públicos saneados y SQLite privada. Los flujos de la interfaz preservan la autenticación también para descargar. Se bloquean credenciales reconocibles antes de transferir entradas o resultados estructurados a la siguiente etapa.
