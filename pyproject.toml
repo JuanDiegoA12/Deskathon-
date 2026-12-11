@@ -17,3 +17,6 @@ packages = ["timba"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+timba = ["web/*.html", "web/*.css", "web/*.js"]

@@ -58,9 +58,10 @@ def _make_task(state: ProjectState) -> AgentTask:
 
 
 class Orchestrator:
-    def __init__(self, store: SQLiteStore, agents: AgentSet):
+    def __init__(self, store: SQLiteStore, agents: AgentSet, *, runtime_id: str | None = None):
         self.store = store
         self.agents = agents
+        self.runtime_id = runtime_id
 
     def run(self, project_id: UUID) -> ProjectState:
         state = self.store.get(project_id)
@@ -70,6 +71,9 @@ class Orchestrator:
             if not acquired:
                 raise ProjectBusy("El proyecto ya tiene una ejecución activa.")
             state = self.store.get(project_id)
+            settings = self.store.get_execution(project_id)
+            if settings is not None and (self.runtime_id is None or settings.get("runtime_id") != self.runtime_id):
+                raise ProjectConflict("Reanuda este proyecto con el runtime autorizado en su solicitud de inicio.")
             try:
                 if state.stage == Stage.QUEUED:
                     first = Stage.ANALYZING if self.agents.analyst is not None else Stage.RESEARCHING

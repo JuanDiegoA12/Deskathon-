@@ -9,12 +9,14 @@
 | [Investigación pública](timba/public_research.py) | Búsqueda SearXNG y lectura acotada de fuentes HTTPS autorizadas. |
 | [Entorno](timba/environment.py) | Inventario en solo lectura de recursos autorizados y sistemas declarados. |
 | [Orquestador](timba/orchestrator.py) | Ejecuta una máquina de estados explícita y solo entrega artefactos aprobados por el validador. |
-| [SQLite](timba/storage.py) | Guarda revisiones y eventos por proyecto en una transacción. |
-| [API](timba/api.py) y [CLI](timba/cli.py) | Exponen creación, consulta, eventos, resultado y cancelación. La CLI también ejecuta o reanuda con composición explícita. |
+| [SQLite](timba/storage.py) | Guarda revisiones, eventos y reservas de ejecución por proyecto. |
+| [Interfaz](timba/web/index.html) y [API](timba/api.py) | Sirven el espacio de trabajo, la configuración, el seguimiento y la biblioteca de entregas en la aplicación local. |
+| [Composición web](timba/web_runtime.py) | Valida autorizaciones por UUID e inyecta los puertos y el explorador en los agentes. |
+| [CLI](timba/cli.py) | Gestiona proyectos y ejecuta con composición explícita aquellos sin reserva web. |
 
 ## Flujo
 
-Al crear un proyecto se guarda en `queued`. La composición M03 lo ejecuta en `analyzing`, `researching`, `designing`, `building` y `validating`. Si el análisis identifica información indispensable que falta, se registra el resultado del Analista y el proyecto pasa a `failed` con `invalid_input` antes de buscar. Si la validación aprueba, pasa a `completed`. Si el rechazo es reparable, el Desarrollador recibe el blueprint original, los hallazgos y las referencias candidatas en `repairing`. Se vuelven a validar los artefactos corregidos. Hay un máximo de dos reparaciones por proyecto. Un fallo definitivo termina en `failed`. La cancelación termina en `cancelled`.
+Al guardar una solicitud se crea un borrador en `queued`. El inicio valida las opciones, vincula el proyecto al runtime y registra `execution_requested` en la misma transacción. El orquestador existente avanza por `analyzing`, `researching`, `designing`, `building` y `validating`. Si el análisis identifica información indispensable que falta, se registra el resultado del Analista y el proyecto pasa a `failed` con `invalid_input` antes de buscar. Si la validación aprueba, pasa a `completed`. Si el rechazo es reparable, el Desarrollador recibe el blueprint original, los hallazgos y las referencias candidatas en `repairing`. Se vuelven a validar los artefactos corregidos. Hay un máximo de dos reparaciones por proyecto. Un fallo definitivo termina en `failed`. La cancelación termina en `cancelled`.
 
 ## Consistencia y recuperación
 
@@ -25,3 +27,12 @@ Al crear un proyecto se guarda en `queued`. La composición M03 lo ejecuta en `a
 - Los checkpoints anteriores avanzan desde su etapa persistida. Se conservan los identificadores `builder`, `validator` y `repairer`. Las composiciones antiguas construidas directamente con `AgentSet` mantienen el recorrido previo si omiten el Analista.
 - El Arquitecto recibe requisitos, inventario portable y metadatos de evidencias numeradas. El contenido de las páginas se conserva como evidencia de origen, fuera de los prompts y de la especificación de construcción. Un hallazgo indica que el buscador lo devolvió y una lectura indica que el contenido fue recuperado. Ninguno acredita por sí mismo que una afirmación o licencia sea correcta.
 - Los dobles viven en `tests/`. La selección de modelos, OpenCode, el sandbox y la validación técnica pertenecen al runtime de Juan. La composición y los límites se describen en [CONTRACTS.md](CONTRACTS.md).
+
+
+## Interfaz y entrega
+
+La interfaz deriva el estado de los cinco agentes de las transiciones y eventos SQLite. La reparación aparece en el Desarrollador. Las consultas incrementales se detienen al cerrar el proyecto. Si falta el runtime, el usuario puede guardar, consultar o cancelar la solicitud y el inicio devuelve un error explícito.
+
+Los permisos de inicio quedan ligados al UUID y a la revisión de configuración del runtime. La composición verifica el alcance de los recursos al iniciar o reanudar. Los puertos externos solo reciben proyectos confirmados como públicos y la búsqueda utiliza temas públicos autorizados. El transporte HTTP loopback de SearXNG requiere una configuración explícita del operador. El lector público conserva la validación HTTPS y el bloqueo de redirecciones.
+
+La entrega consulta la versión aprobada y usa el resolutor de esa misma configuración para obtener archivos. FastAPI sirve los bytes como adjuntos. La ejecución o apertura de software generado queda fuera del origen de la fábrica.

@@ -13,21 +13,29 @@ python -m pip install -e '.[test,serve]'
 python -m pytest -q
 ```
 
-## API local
+## Interfaz y API local
 
 ```bash
 TIMBA_DB=timba.sqlite3 python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
 ```
 
+Abre `http://127.0.0.1:8000/`. Guarda la solicitud, revisa los recursos y permisos, e inicia la ejecución cuando haya un runtime disponible. La biblioteca conserva proyectos y entregas validadas. Reutilizar una solicitud crea otro proyecto sin copiar sus permisos.
+
 | Método y ruta | Operación |
 | --- | --- |
-| `POST /projects` | Crea un proyecto con `{"brief":"Describir la aplicación"}` y devuelve su UUID y estado. |
+| `GET /runtime` | Indica si el runtime está configurado y lista el catálogo permitido. El parámetro opcional `project_id` muestra recursos autorizados para ese proyecto. |
+| `GET /projects` | Lista los proyectos recientes de la biblioteca local. |
+| `POST /projects` | Guarda `{"brief":"Describir la aplicación","defer_start":true}` y devuelve el UUID. |
+| `POST /projects/{id}/start` | Verifica las opciones, guarda los permisos bajo ese UUID y solicita la ejecución. |
+| `GET /projects/{id}/execution` | Devuelve las opciones persistidas para reanudar el proyecto con el mismo runtime. |
 | `GET /projects/{id}` | Consulta etapa, revisión, fechas, contador de reparaciones y error público. |
 | `GET /projects/{id}/events?after=-1&limit=100` | Lee eventos en orden. Usa la última secuencia recibida como próximo `after`. |
 | `GET /projects/{id}/result` | Lista referencias aceptadas de un proyecto completado. Devuelve HTTP 409 mientras no haya un resultado válido. |
+| `GET /projects/{id}/delivery` | Consulta criterios, comprobaciones y artefactos aprobados con sus descargas disponibles. |
+| `GET /projects/{id}/artifacts/{index}` | Descarga por posición dentro del resultado aprobado si el runtime autorizado resuelve la referencia. |
 | `POST /projects/{id}/cancel` | Cancela un proyecto activo. Repetir la cancelación devuelve el mismo estado. |
 
-Usa el servidor en la interfaz local. Esta versión no incluye autenticación para exponer la API a otras redes. Las referencias de artefactos son opacas y la API no descarga ni ejecuta archivos.
+Usa el servidor en la interfaz local. Para acceder desde otra red hace falta una capa de autenticación. Las referencias de artefactos son opacas. Las descargas disponibles se sirven como adjuntos y la apertura de aplicaciones queda deshabilitada hasta contar con un mecanismo de aislamiento.
 
 ## CLI
 
@@ -42,13 +50,49 @@ python -m timba --db timba.sqlite3 cancel ID_DEL_PROYECTO
 
 ## Ejecución real y pruebas
 
-La API predeterminada guarda solicitudes en cola. Configura los cinco agentes concretos mediante [create_specialized_agents](timba/specialized.py) en una fábrica local de confianza. Pasa las implementaciones de `ModelProvider`, `BuildRunner` y `TestRunner` del runtime autorizado de Juan, además del buscador. Usa la fábrica con `run ID_DEL_PROYECTO --agents tu_modulo:fabrica` o integra `create_app(store, orchestrator=...)` para iniciar el flujo desde HTTP.
+La interfaz funciona sin runtime para guardar, consultar o cancelar solicitudes. Para habilitar el inicio, el operador configura:
 
-**Privacidad.** Declara `PrivacyPolicy(model_is_local=True, runners_are_local=True, public_search_topics=("conciliación contable",))` solamente si comprobaste que el modelo y los ejecutores son locales y que el tema está autorizado para búsqueda pública. Los valores por defecto bloquean proveedores sin clasificar. Para datos públicos aprobados explícitamente, `external_model_projects` y `external_runner_projects` autorizan por separado los UUID de esos proyectos. Mantén ambas listas vacías para proyectos privados. El buscador recibe temas públicos exactos y términos de categoría, sin el texto original del proyecto.
+```bash
+TIMBA_RUNTIME_FACTORY=tu_modulo:fabrica TIMBA_DB=timba.sqlite3 \
+  python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
+```
+
+La fábrica devuelve [RuntimeBindings](timba/web_runtime.py) con `model`, `search`, `build` y `test` autorizados, un `runtime_id` explícito, las declaraciones `model_is_local` y `runners_are_local` y el catálogo de `public_search_topics`. Puede aportar `resources`, `systems`, `source_reader` y `artifact_resolver`. Cambia el identificador si cambias los proveedores, el catálogo o el espacio de artefactos. La composición web construye el inventario y el conjunto de agentes a partir de los recursos y permisos del proyecto. Si el proceso se interrumpe, reanuda desde su página con las opciones guardadas. La CLI sigue disponible para proyectos de la composición anterior sin reserva web.
+
+Los adaptadores de Juan están publicados en `feature/juan-core` (`c565708`). La composición web está en `timba.web_runtime` y el runtime de Juan en `timba.runtime`. Para un recorrido real faltan el ejecutor aislado de OpenCode, la comprobación del sandbox y evidencia por criterio en el validador. Consulta el [contrato de integración](CONTRACTS.md#integración-web-m04) y el [avance publicado por Juan](https://github.com/JuanDiegoA12/Deskathon-/blob/c565708cf44d53da4cc0ac8b4dbfaac3ac590506/JUAN_PROGRESS.md).
+
+**Privacidad.** Antes de iniciar, selecciona temas públicos del catálogo. Si un puerto es externo, autorízalo para ese UUID y confirma que los insumos son públicos. El backend rechaza enviar proyectos con recursos privados seleccionados o señales de credenciales a puertos externos. Las opciones quedan fijadas a esa ejecución y su runtime. El buscador recibe temas autorizados y términos de categoría, sin el texto original de la solicitud.
 
 **Búsqueda.** Usa `SearxngSearchProvider(endpoint=...)` con el endpoint HTTPS de una instancia autorizada sin costo y con formato JSON habilitado. Elegimos SearXNG porque permite consultar varios motores, mientras que MediaWiki se limita al wiki configurado. Los motores de la instancia pueden recibir las consultas. No hay instancia pública predeterminada. Opcionalmente, `PublicSourceReader(allowed_hosts=(...,))` lee fuentes de hosts exactos permitidos. El lector rechaza redirecciones, valida DNS e IP pública y aplica límites de tamaño y tiempo. Usa una lista vacía si no se autoriza lectura de páginas. [API de SearXNG](https://docs.searxng.org/dev/search_api.html) · [API de búsqueda de MediaWiki](https://www.mediawiki.org/wiki/API:Search)
 
-**Entorno.** Inyecta `EnvironmentExplorer(resources=..., systems=...)` con archivos individuales y sistemas explícitamente autorizados. Cada declaración puede limitarse a un UUID de proyecto. La lectura de metadatos requiere seleccionar `csv_header` o `json_schema`. El inventario devuelve identificadores, formatos y nombres o tipos permitidos, sin rutas ni filas.
+**Entorno.** Declara archivos individuales en `resources` y sistemas en `systems` de `RuntimeBindings`. La composición inyecta el explorador con el alcance autorizado para cada proyecto. Cada declaración puede limitarse a un UUID de proyecto. La lectura de metadatos requiere seleccionar `csv_header` o `json_schema`. El inventario devuelve identificadores, formatos y nombres o tipos permitidos, sin rutas ni filas.
+
+### SearXNG local con Docker
+
+La API de búsqueda puede usar una instancia propia con JSON habilitado. Desde un directorio de configuración autorizado crea `searxng-config/settings.yml` con:
+
+```yaml
+use_default_settings: true
+search:
+  formats: [html, json]
+server:
+  limiter: false
+  public_instance: false
+```
+
+En Docker Engine 28 o posterior, publica el contenedor solo en IPv4 de loopback:
+
+```bash
+docker run -d --name timba-searxng \
+  -p 127.0.0.1:8888:8080 \
+  -v "$PWD/searxng-config:/etc/searxng" \
+  -v timba-searxng-cache:/var/cache/searxng \
+  -e SEARXNG_BASE_URL=http://127.0.0.1:8888/ \
+  -e SEARXNG_SECRET="$(openssl rand -hex 32)" \
+  docker.io/searxng/searxng:latest
+```
+
+En la fábrica configura `SearxngSearchProvider("http://127.0.0.1:8888/search", allow_local=True)`. Esa excepción solo admite la IP literal, el puerto explícito y la ruta `/search`. Mantiene el bloqueo de redirecciones y no se aplica al lector de fuentes. Habilita únicamente motores que tengas autorizados y que respeten el presupuesto. Los motores habilitados pueden recibir los temas públicos consultados. [Instalación oficial](https://docs.searxng.org/admin/installation-docker.html#manual-instancing) · [Formatos de búsqueda](https://docs.searxng.org/admin/settings/settings_search.html) · [Puertos en Docker](https://docs.docker.com/engine/network/port-publishing/)
 
 Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el recorrido, las restricciones de red y privacidad mediante fixtures y los flujos HTTP y CLI. Consulta [PROGRESS.md](PROGRESS.md) para ver qué se verificó en esta entrega.
 

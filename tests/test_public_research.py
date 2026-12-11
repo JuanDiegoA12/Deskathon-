@@ -139,7 +139,8 @@ def test_search_failure_reports_safe_code(research_module, network, status, body
 @pytest.mark.parametrize(
     "endpoint",
     ["", "http://search.example/search", "https://search.example:8443/search",
-     "https://user@search.example/search", "https://search.example/search?format=json"],
+     "https://user@search.example/search", "https://search.example/search?format=json",
+     "http://127.0.0.1:8888/search"],
 )
 def test_search_requires_an_explicit_secure_endpoint(research_module, network, endpoint):
     _, events = network()
@@ -149,6 +150,60 @@ def test_search_requires_an_explicit_secure_endpoint(research_module, network, e
 
     assert captured.value.failure.code == ErrorCode.INVALID_INPUT
     assert not events
+
+
+def test_local_search_connects_to_the_numeric_peer_and_keeps_results_public(research_module, network, monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.example:8080")
+    connection, events = network(body=b"""{"results":[
+        {"url":"http://127.0.0.1:8888/search", "title":"Local"},
+        {"url":"https://tax.example/a", "title":"Regla"}
+    ]}""")
+    provider = research_module.SearxngSearchProvider("http://127.0.0.1:8888/search", allow_local=True)
+
+    result = provider.search(SearchRequest(operation_id=uuid4(), query="regla & tasa"))
+
+    assert [hit.url for hit in result.hits] == ["https://tax.example/a"]
+    assert connection.peer == ("127.0.0.1", 8888)
+    assert events == [("socket", socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)]
+    header, form = bytes(connection.sent).split(b"\r\n\r\n", 1)
+    assert header.startswith(b"POST /search HTTP/1.1\r\nHost: 127.0.0.1:8888\r\n")
+    assert parse_qs(form.decode()) == {"q": ["regla & tasa"], "format": ["json"]}
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    ["http://localhost:8888/search", "http://192.168.1.2:8888/search", "http://127.0.0.2:8888/search",
+     "http://127.0.0.1/search", "http://127.0.0.1:0/search", "http://127.0.0.1:65536/search",
+     "http://127.0.0.1:8888/", "http://127.0.0.1:8888/search?", "http://127.0.0.1:8888/search#",
+     "http://user@127.0.0.1:8888/search", "https://127.0.0.1:8888/search"],
+)
+def test_local_search_requires_exact_loopback_endpoint(research_module, network, endpoint):
+    _, events = network()
+
+    with pytest.raises(RuntimeFailure) as captured:
+        research_module.SearxngSearchProvider(endpoint, allow_local=True)
+
+    assert captured.value.failure.code == ErrorCode.INVALID_INPUT
+    assert not events
+
+
+@pytest.mark.parametrize(
+    ("status", "media", "headers"),
+    [
+        (302, "application/json", b"Location: https://tax.example/a\r\n"),
+        (200, "text/html", b""),
+        (200, "application/json", b"Content-Length: 1048577\r\n"),
+    ],
+)
+def test_local_search_keeps_response_limits(research_module, network, status, media, headers):
+    _, events = network(status=status, media=media, headers=headers)
+    provider = research_module.SearxngSearchProvider("http://127.0.0.1:8888/search", allow_local=True)
+
+    with pytest.raises(RuntimeFailure) as captured:
+        provider.search(SearchRequest(operation_id=uuid4(), query="norma"))
+
+    assert captured.value.failure.code == ErrorCode.INVALID_OUTPUT
+    assert events == [("socket", socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)]
 
 
 def test_public_reader_extracts_text_and_declared_license(research_module, network):
@@ -180,7 +235,8 @@ def test_public_reader_keeps_license_unknown_without_declaration(research_module
 @pytest.mark.parametrize(
     "url",
     ["http://tax.example/regs", "https://different.example/regs",
-     "https://docs.tax.example/regs", "https://tax.example:8080/regs"],
+     "https://docs.tax.example/regs", "https://tax.example:8080/regs",
+     "http://127.0.0.1:8888/search"],
 )
 def test_public_reader_checks_exact_https_host_before_dns(research_module, network, url):
     _, events = network()
@@ -257,7 +313,8 @@ def test_request_timeout_covers_waiting_for_dns(research_module, monkeypatch):
     assert captured.value.failure.retryable
 
 
-def test_request_timeout_interrupts_wait_for_headers(research_module, network, monkeypatch):
+@pytest.mark.parametrize("local_search", [False, True])
+def test_request_timeout_interrupts_wait_for_headers(research_module, network, monkeypatch, local_search):
     connection, _ = network()
     monkeypatch.setattr(research_module, "Socket", FixtureSocket)
 
@@ -267,6 +324,10 @@ def test_request_timeout_interrupts_wait_for_headers(research_module, network, m
 
     monkeypatch.setattr(connection, "makefile", stalled_headers)
     with pytest.raises(RuntimeFailure) as captured:
-        research_module.PublicSourceReader(["tax.example"]).read("https://tax.example/regs", timeout=0.05)
+        if local_search:
+            provider = research_module.SearxngSearchProvider("http://127.0.0.1:8888/search", allow_local=True)
+            provider.search(SearchRequest(operation_id=uuid4(), query="norma", timeout_seconds=0.05))
+        else:
+            research_module.PublicSourceReader(["tax.example"]).read("https://tax.example/regs", timeout=0.05)
 
     assert captured.value.failure.code == ErrorCode.TIMEOUT

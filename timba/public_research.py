@@ -7,9 +7,10 @@ import math
 import re
 import socket
 import ssl
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import Future
 from datetime import UTC, datetime
+from functools import partial
 from html.parser import HTMLParser
 from socket import socket as Socket
 from threading import BoundedSemaphore, Event, Thread, Timer
@@ -29,6 +30,7 @@ _MAX_EVIDENCE_CHARS = 4000
 _MAX_URL_CHARS = 4096
 _DNS_SLOTS = BoundedSemaphore(8)
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_LOCAL_SEARXNG_ENDPOINT = re.compile(r"http://127\.0\.0\.1:(?P<port>[1-9][0-9]{0,4})/search")
 _IPV6_UNICAST = ipaddress.IPv6Network("2000::/3")
 _IPV6_DOCUMENTATION = ipaddress.IPv6Network("3fff::/20")
 _IPV4_PROTOCOL_ASSIGNMENTS = ipaddress.IPv4Network("192.0.0.0/24")
@@ -137,10 +139,21 @@ def _connect(host: str, deadline: float) -> ssl.SSLSocket:
     raise last_error
 
 
-def _interrupt(transport: ssl.SSLSocket, expired: Event):
+def _connect_loopback(port: int, deadline: float) -> Socket:
+    transport = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
+    try:
+        transport.settimeout(_remaining(deadline))
+        transport.connect(("127.0.0.1", port))
+        return transport
+    except OSError:
+        transport.close()
+        raise
+
+
+def _interrupt(transport: Socket, expired: Event):
     expired.set()
     try:
-        # Abort the underlying stream without changing the SSL object being read by the caller.
+        # Abort the underlying stream without changing SSL state while the caller reads.
         Socket.shutdown(transport, socket.SHUT_RDWR)
     except OSError:
         pass
@@ -159,11 +172,11 @@ def _check_status(status: int):
 
 
 def _fetch(
-    url: SplitResult, *, timeout: float, max_bytes: int, media_types: tuple[str, ...],
+    url: SplitResult, *, connect: Callable[[float], Socket], timeout: float, max_bytes: int,
+    media_types: tuple[str, ...],
     form: dict[str, str] | None = None,
 ) -> tuple[bytes, str, str]:
     deadline = monotonic() + timeout
-    host = url.netloc
     target = quote(url.path or "/", safe="/%:@!$&'()*+,;=")
     if url.query:
         target += "?" + quote(url.query, safe="/%?:@!$&'()*+,;=")
@@ -173,12 +186,12 @@ def _fetch(
         body = urlencode(form).encode("ascii")
         headers["Content-Type"] = "application/x-www-form-urlencoded"
 
-    connection = http.client.HTTPConnection(host)
+    connection = http.client.HTTPConnection(url.netloc)
     connection.auto_open = False
     timer = None
     expired = Event()
     try:
-        transport = _connect(host, deadline)
+        transport = connect(deadline)
         connection.sock = transport
         # Also bound the full exchange when intermediate reads keep resetting the socket timeout.
         timer = Timer(_remaining(deadline), _interrupt, args=(transport, expired))
@@ -302,17 +315,27 @@ def _search_hits(contents: bytes, limit: int) -> list[SearchHit]:
 class SearxngSearchProvider:
     """SearXNG JSON adapter for an instance explicitly approved by the operator."""
 
-    def __init__(self, endpoint: str):
+    def __init__(self, endpoint: str, *, allow_local: bool = False):
+        local = _LOCAL_SEARXNG_ENDPOINT.fullmatch(endpoint) if allow_local is True else None
+        self._connect: Callable[[float], Socket]
+        if local and (port := int(local["port"])) <= 65535:
+            self._endpoint = urlsplit(endpoint)
+            self._connect = partial(_connect_loopback, port)
+            return
         try:
             self._endpoint = _https_url(endpoint)
             if "?" in endpoint or "#" in endpoint:
                 raise ValueError("Unexpected search endpoint parameters")
         except ValueError:
-            raise _failure(ErrorCode.INVALID_INPUT, "Configura una URL HTTPS de SearXNG sin parámetros.") from None
+            message = "Configura una URL HTTPS de SearXNG sin parámetros."
+            if allow_local is True:
+                message = "Configura una URL HTTPS de SearXNG sin parámetros o http://127.0.0.1:<puerto>/search."
+            raise _failure(ErrorCode.INVALID_INPUT, message) from None
+        self._connect = partial(_connect, self._endpoint.netloc)
 
     def search(self, request: SearchRequest) -> SearchResponse:
         contents, _, _ = _fetch(
-            self._endpoint, timeout=request.timeout_seconds, max_bytes=_SEARCH_MAX_BYTES,
+            self._endpoint, connect=self._connect, timeout=request.timeout_seconds, max_bytes=_SEARCH_MAX_BYTES,
             media_types=("application/json",), form={"q": request.query, "format": "json"},
         )
         return SearchResponse(hits=_search_hits(contents, request.limit))
@@ -337,7 +360,8 @@ class PublicSourceReader:
         if not math.isfinite(timeout) or not 0 < timeout <= 3600:
             raise _failure(ErrorCode.INVALID_INPUT, "El tiempo de lectura debe estar entre 0 y 3600 segundos.")
         contents, media, charset = _fetch(
-            parsed, timeout=timeout, max_bytes=_SOURCE_MAX_BYTES, media_types=("text/html", "text/plain"),
+            parsed, connect=partial(_connect, parsed.netloc), timeout=timeout,
+            max_bytes=_SOURCE_MAX_BYTES, media_types=("text/html", "text/plain"),
         )
         try:
             text = contents.decode(charset, errors="replace")

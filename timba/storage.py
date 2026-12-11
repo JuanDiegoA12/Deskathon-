@@ -1,6 +1,7 @@
 """Persist project snapshots and append events in the same SQLite transaction."""
 
 import fcntl
+import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -37,6 +38,10 @@ class SQLiteStore:
                     sequence INTEGER NOT NULL,
                     document TEXT NOT NULL,
                     PRIMARY KEY (project_id, sequence)
+                );
+                CREATE TABLE IF NOT EXISTS execution_requests (
+                    project_id TEXT PRIMARY KEY REFERENCES projects(id),
+                    settings TEXT NOT NULL
                 );
             """)
 
@@ -87,6 +92,43 @@ class SQLiteStore:
     def get(self, project_id: UUID) -> ProjectState:
         with closing(self._connect()) as db:
             return self._get(db, project_id)
+
+    def list_projects(self, *, limit: int = 100) -> list[ProjectState]:
+        with closing(self._connect()) as db:
+            rows = db.execute(
+                "SELECT document FROM projects ORDER BY rowid DESC LIMIT ?", (limit,),
+            ).fetchall()
+        return [ProjectState.model_validate_json(row[0]) for row in rows]
+
+    @staticmethod
+    def _execution_settings(db: sqlite3.Connection, project_id: UUID) -> JsonData | None:
+        row = db.execute(
+            "SELECT settings FROM execution_requests WHERE project_id = ?", (str(project_id),),
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def get_execution(self, project_id: UUID) -> JsonData | None:
+        with closing(self._connect()) as db:
+            self._get(db, project_id)
+            return self._execution_settings(db, project_id)
+
+    def reserve_execution(self, project_id: UUID, settings: JsonData) -> ProjectState:
+        with self._write() as db:
+            state = self._get(db, project_id)
+            if state.stage in TERMINAL_STAGES:
+                raise ProjectConflict("El proyecto ya tiene un estado terminal.")
+            previous = self._execution_settings(db, project_id)
+            if previous is not None:
+                if previous != settings:
+                    raise ProjectConflict("El permiso y los recursos quedan fijos para esta ejecución.")
+                return state
+            if state.stage != Stage.QUEUED:
+                raise ProjectConflict("El proyecto debe reanudarse con su composición anterior.")
+            db.execute(
+                "INSERT INTO execution_requests (project_id, settings) VALUES (?, ?)",
+                (str(project_id), json.dumps(settings, allow_nan=False)),
+            )
+            return self._advance(db, state, Stage.QUEUED, "execution_requested", {}, {})
 
     def events(self, project_id: UUID, *, after: int = -1, limit: int = 100) -> list[ProjectEvent]:
         if after < -1 or not 1 <= limit <= 1000:

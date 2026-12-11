@@ -1,11 +1,11 @@
 # Progreso
 
-## M03 · Agentes especializados
+## M04 · Interfaz principal y preparación de ejecución real
 
-- **Implementado.** La composición M03 incorpora Analista, Investigador, Arquitecto, Desarrollador y Verificador. El Desarrollador también prepara las reparaciones. Los checkpoints, el límite de dos reparaciones y la validación de la última versión se mantienen.
-- **Investigación y entorno.** Adaptador SearXNG para una instancia HTTPS autorizada, lector público con límites y evidencia de procedencia, y explorador de archivos expresamente autorizados en solo lectura. El modelo recibe metadatos de los hallazgos, sin texto de páginas externas.
-- **Privacidad e integración.** Los cuatro puertos de Juan conservan sus firmas. Los modelos y ejecutores sin clasificar se bloquean por defecto. La búsqueda recibe solo temas públicos preaprobados. Se propusieron metadatos tipados de privacidad, rol y criterios para coordinar con Juan.
-- **Pruebas.** Pytest aprobó 109 pruebas. Starlette emitió un aviso de deprecación relativo a HTTPX. Se verificaron el flujo especializado, los límites de red con fixtures, el descubrimiento sin lectura de filas y la regresión del núcleo. El recorrido completo con un runtime real y un endpoint SearXNG operativo queda pendiente.
-- **Siguiente tarea.** Conectar la composición a los adaptadores de Juan y a una instancia SearXNG autorizada. Ejecutar un proyecto público acotado y verificar la evidencia por criterio y la licencia de fuentes pertinentes.
+- **Implementado.** Interfaz responsive servida por FastAPI con solicitudes, biblioteca, permisos por proyecto, seguimiento de cinco agentes, eventos SQLite, cancelación y consulta de entregas. La descarga opcional usa el resolutor de la ejecución aprobada. La apertura de aplicaciones requiere aislamiento y queda deshabilitada.
+- **Integración.** El backend guarda la autorización de inicio vinculada al UUID y al identificador del runtime. Los cuatro puertos mantienen sus firmas. La composición web vive en `timba.web_runtime` para convivir con el runtime publicado por Juan en `feature/juan-core` (`c565708`). Sin fábrica configurada, la interfaz comunica que el runtime está desconectado.
+- **Verificación.** Pytest aprobó 139 pruebas y registró un aviso de deprecación de Starlette sobre HTTPX. En navegador se verificó guardar una solicitud ATS, cancelar, ver eventos persistidos y consultar formulario y biblioteca a 390 px. La conexión loopback de SearXNG pasó con un servidor local controlado.
+- **Pendiente real.** No se ejecutó generación con OpenCode y Docker ni una consulta a motores SearXNG. El runtime de Juan queda en su rama. La descarga real requiere un exportador del almacén de artefactos y la aprobación exige comprobaciones asociadas a cada criterio.
+- **Siguiente tarea.** Acordar con Juan una fábrica concreta, comprobar el sandbox y ejecutar un proyecto público acotado con búsqueda autorizada y descarga auditada. Los límites están en [CONTRACTS.md](CONTRACTS.md#integración-web-m04).
 
 Mantener aquí solo el estado vigente y usar Git para el historial.
