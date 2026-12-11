@@ -152,6 +152,17 @@
               </div>
             </section>
 
+            <section id="findings-panel" class="panel" aria-labelledby="findings-heading" hidden>
+              <header class="panel-heading">
+                <h2 id="findings-heading">Hallazgos del proyecto</h2>
+              </header>
+              <div class="result-body">
+                <div id="findings-result"></div>
+                <p id="findings-feedback" class="feedback" role="status" hidden></p>
+                <button id="reload-findings" class="button button-text" type="button" hidden>Actualizar hallazgos</button>
+              </div>
+            </section>
+
             <section id="delivery-panel" class="panel" aria-labelledby="delivery-heading" hidden>
               <header class="panel-heading">
                 <div>
@@ -159,7 +170,7 @@
                   <p>Archivos aceptados y evidencia de validación.</p>
                 </div>
               </header>
-              <div id="delivery-result"></div>
+              <div id="delivery-result" class="result-body"></div>
             </section>
           </div>
 

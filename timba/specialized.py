@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, TypeVar
@@ -120,10 +121,16 @@ class Approach(StrEnum):
     BUILD = "build"
 
 
+CriterionId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
+
+
 class AcceptanceCriterion(Contract):
-    id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")]
+    id: CriterionId
     description: Text
     verification: Text
+
+
+AcceptanceCatalog = Mapping[SoftwareFormat, tuple[AcceptanceCriterion, ...]]
 
 
 class Blueprint(Contract):
@@ -311,17 +318,51 @@ class Researcher:
         return _result(task, outputs=report.model_dump(mode="json"))
 
 
-# Exact identifiers keep mentions useful without relaying source-controlled text.
+# Closed vocabularies retain useful mentions without relaying source-controlled text.
 _TECHNICAL_SIGNALS = (
     "csv.DictReader", "csv.DictWriter", "decimal.Decimal", "ElementTree",
     "XSD", "sqlite3", "FastAPI", "OpenAPI", "argparse",
     "manifest_version", "content_scripts", "browser.storage",
-    "__manifest__.py", "odoo.models",
+    "__manifest__.py", "odoo.models", "Odoo", "ERPNext", "pandas", "LibreOffice",
 )
-_SIGNAL_PATTERNS = {
-    signal: re.compile(rf"(?<![\w.]){re.escape(signal)}(?!\w|\.\w)", re.IGNORECASE)
-    for signal in _TECHNICAL_SIGNALS
+_CAPABILITY_MENTIONS = (
+    "conciliación bancaria", "importación CSV", "exportación CSV", "detección de duplicados",
+    "validación XML", "trazabilidad", "bank reconciliation", "duplicate detection",
+    "CSV import", "CSV export",
+)
+_STANDARD_MENTIONS = (
+    "ATS", "Anexo Transaccional Simplificado", "NIIF para las PYMES", "NIIF",
+    "NIA 500", "COSO", "CFDI",
+)
+_LICENSE_URLS = {
+    **{
+        ("spdx.org", f"/licenses/{identifier}.html"): identifier
+        for identifier in ("MIT", "Apache-2.0", "BSD-3-Clause", "GPL-3.0-only", "AGPL-3.0-only")
+    },
+    ("opensource.org", "/license/mit"): "MIT",
+    ("www.apache.org", "/licenses/LICENSE-2.0"): "Apache-2.0",
+    ("creativecommons.org", "/licenses/by/4.0"): "CC-BY-4.0",
 }
+_MENTION_PATTERNS = {
+    term: re.compile(rf"(?<![\w.]){re.escape(term)}(?!\w|\.\w)", re.IGNORECASE)
+    for term in (*_TECHNICAL_SIGNALS, *_CAPABILITY_MENTIONS, *_STANDARD_MENTIONS)
+}
+
+
+def _mentions(text: str, terms: tuple[str, ...]) -> list[str]:
+    return [term for term in terms if _MENTION_PATTERNS[term].search(text)]
+
+
+def _declared_license(url: str | None) -> str | None:
+    if not url:
+        return None
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or parsed.query or parsed.fragment:
+        return None
+    return _LICENSE_URLS.get((parsed.netloc.lower(), parsed.path.rstrip("/")))
 
 
 class Architect:
@@ -329,12 +370,13 @@ class Architect:
 
     def __init__(
         self, model: ModelProvider, privacy: PrivacyPolicy, environment: EnvironmentExplorer | None,
-        *, timeout_seconds: Timeout = 60,
+        *, timeout_seconds: Timeout = 60, acceptance_catalog: AcceptanceCatalog | None = None,
     ):
         self.model = model
         self.privacy = privacy
         self.timeout_seconds = timeout_seconds
         self.environment = environment
+        self.acceptance_catalog = acceptance_catalog or {}
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         _check_cancelled(is_cancelled)
@@ -355,18 +397,23 @@ class Architect:
             "categories_queried": research.categories_queried,
             "sources": [
                 {"ref": index, "category": item.category, "verification": item.verification,
-                 "license_declared": bool(item.license),
-                 "technical_signals": [
-                     signal for signal, pattern in _SIGNAL_PATTERNS.items()
-                     if pattern.search(item.evidence or "")
-                 ]}
+                 "declared_license": _declared_license(item.license),
+                 "technical_signals": _mentions(item.evidence, _TECHNICAL_SIGNALS),
+                 "capability_mentions": _mentions(item.evidence, _CAPABILITY_MENTIONS),
+                 "standard_mentions": _mentions(item.evidence, _STANDARD_MENTIONS)}
                 for index, item in enumerate(research.sources, start=1)
             ],
         }
+        context = {"analysis": analysis or {"legacy_brief": task.brief},
+                   "research_summary": summary, "environment": environment}
+        if self.acceptance_catalog:
+            context["authorized_acceptance"] = {
+                format: [criterion.model_dump(mode="json") for criterion in criteria]
+                for format, criteria in self.acceptance_catalog.items()
+            }
         blueprint = _structured(
             self.model, self.privacy, task, prompts.ARCHITECT,
-            {"analysis": analysis or {"legacy_brief": task.brief},
-             "research_summary": summary, "environment": environment},
+            context,
             Blueprint, is_cancelled,
             timeout_seconds=self.timeout_seconds,
         )
@@ -374,6 +421,10 @@ class Architect:
             raise _fail(ErrorCode.INVALID_OUTPUT, "El blueprint citó una referencia de investigación inexistente.")
         if blueprint.target_system and blueprint.target_system not in {system["id"] for system in environment["systems"]}:
             raise _fail(ErrorCode.INVALID_OUTPUT, "El blueprint eligió un sistema no autorizado.")
+        # The operator owns the meaning of an authorized ID. Model text cannot relabel a test.
+        authorized = {item.id.casefold(): item for item in self.acceptance_catalog.get(blueprint.format, ())}
+        chosen = [authorized.get(item.id.casefold(), item) for item in blueprint.acceptance_criteria]
+        blueprint = blueprint.model_copy(update={"acceptance_criteria": chosen})
         return _result(task, outputs=blueprint.model_dump(mode="json"))
 
 
@@ -451,6 +502,7 @@ def create_specialized_agents(
     environment: EnvironmentExplorer | None = None,
     source_reader: PublicSourceReader | None = None,
     inference_timeouts: InferenceTimeouts | None = None,
+    acceptance_catalog: AcceptanceCatalog | None = None,
 ) -> AgentSet:
     policy = privacy if privacy is not None else PrivacyPolicy()
     timeouts = inference_timeouts if inference_timeouts is not None else InferenceTimeouts()
@@ -458,7 +510,9 @@ def create_specialized_agents(
     return AgentSet(
         analyst=Analyst(model, policy, timeout_seconds=timeouts.analyst),
         researcher=Researcher(model, search, policy, source_reader, timeout_seconds=timeouts.researcher),
-        architect=Architect(model, policy, environment, timeout_seconds=timeouts.architect),
+        architect=Architect(
+            model, policy, environment, timeout_seconds=timeouts.architect, acceptance_catalog=acceptance_catalog,
+        ),
         builder=developer,
         repairer=_DeveloperRepair(developer),
         validator=Verifier(test, policy),

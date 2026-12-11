@@ -16,14 +16,15 @@ El [oráculo](../tests/acceptance/ats/esperado.json) fija el resultado por clave
 
 Los listados contienen 9 filas de A y 8 de B. La comparación conserva multiplicidad e importes. Si la presentación carece de un orden contractual, compara por clave y trata las filas duplicadas como un multiconjunto. Repite la conciliación con el orden de entrada invertido y exige el mismo resultado lógico en la exportación. Compara bytes entre ejecuciones cuando el blueprint especifique una exportación idéntica byte a byte.
 
-## Vincular los casos al blueprint revisado
+## Activar los casos autorizados
 
-1. Revisa el `Blueprint` del Arquitecto y comprueba que sus criterios cubren los casos de la tabla. Registra qué casos corresponden a cada `acceptance_criteria[].id`. Si el blueprint combina varias comprobaciones, reúne sus casos en una sola sonda para ese criterio.
-2. Para cada criterio revisado, configura un `CriterionProbe` con el `format` del blueprint y los valores exactos de `description` y `verification`. El runtime usa esos tres campos para encontrar la sonda y el `id` del criterio para identificar el resultado. Cualquier cambio a ese contrato requiere volver a revisar el enlace.
-3. Prepara los `ProbeCase` desde la interfaz declarada por el blueprint y los datos de este directorio. Para la vía existente, cada caso indica el `entrypoint` Python relativo al workspace candidato, sus `args` y los valores exactos de `exit_code`, `stdout` y `stderr` fijados por el operador. La posición de los argumentos y la serialización esperada dependen de la interfaz revisada. Si esta acepta texto CSV en los argumentos, el operador puede leer ambos CSV de confianza al configurar los casos y entregar su contenido como argumentos. El resultado esperado se obtiene del oráculo antes de ejecutar al candidato.
-4. Incorpora las sondas aprobadas a `TrustedDeployment.probes` en el punto de configuración `TIMBA_M05_DEPLOYMENT`. Comprueba que se cubre cada criterio del blueprint vigente. `CriterionTestRunner` ejecuta los casos en cada workspace candidato dentro del sandbox y añade evidencia por criterio cuando las observaciones coinciden.
+Desde la raíz del repositorio, el módulo de despliegue de Juan puede importar `tests.acceptance.ats_probes.ats_probes` y proporcionar `TrustedDeployment(probes=ats_probes(), ...)` junto con sus componentes reales. El catálogo incluye un criterio obligatorio, `ATS_RECONCILIACION`, para el formato `cli`. El operador revisa el catálogo y los casos una vez antes de habilitarlos.
 
-El sandbox actual monta `/workspace` en solo lectura y ofrece un `/tmp` efímero por invocación. `ProbeCase` observa el estado del proceso y las dos salidas de texto. Si la interfaz exporta por `stdout`, se puede comparar directamente el contenido que recibe el usuario con el esperado. Si la interfaz deja un archivo en `/tmp` o necesita un navegador, un servidor o fixtures montados, el operador necesita un adaptador de confianza dentro del entorno autorizado para leer la exportación y devolver observaciones verificables. El verificador actual carece de un mecanismo para montar estos CSV o leer un archivo exportado entre invocaciones. Una comprobación generada por el candidato tampoco aporta observaciones independientes. Los criterios que requieran ese adaptador quedan pendientes hasta disponer de él.
+El Arquitecto recibe el ID, la finalidad y la interfaz del criterio. El núcleo conserva el significado autorizado al guardar el blueprint. El Verificador usa el formato y el ID para localizar las sondas. Un formato sin cobertura, un ID desconocido o la omisión de un ID obligatorio bloquea la aprobación con un aviso de validación adicional.
+
+La sonda ejecuta `python app.py --csv-a <contenido CSV> --csv-b <contenido CSV>` en el sandbox existente. Observa código de salida 0, stderr vacío y un objeto JSON en stdout con la forma del oráculo. El orden de propiedades y los espacios son irrelevantes. Los arreglos de importes deben aparecer en orden ascendente y conservar multiplicidad. El oráculo y los argumentos de prueba los carga el operador. El modelo recibe solo la interfaz. Un segundo caso repite la operación con las filas invertidas.
+
+El sandbox monta el workspace candidato en solo lectura y ofrece un `/tmp` efímero. Para un formato que requiera observar una interfaz gráfica o leer archivos escritos dentro del sandbox, Juan debe habilitar un mecanismo de observación de confianza. La sonda ATS actual verifica la exportación por stdout. Las pruebas del propio candidato pueden detectar fallos técnicos, pero la aprobación funcional exige las observaciones del operador.
 
 ## Comprobación local del conjunto
 
@@ -31,4 +32,4 @@ El sandbox actual monta `/workspace` en solo lectura y ofrece un `/tmp` efímero
 python -m pytest -q tests/acceptance/test_ats_fixtures.py
 ```
 
-La prueba local usa los CSV y el oráculo versionados para comprobar claves, multiplicidad, resultados esperados y aritmética decimal. La aceptación del producto requiere ejecutar sondas aprobadas contra el candidato en el sandbox. [Contrato de M05](../CONTRACTS.md#integración-local-m05)
+La prueba local usa los CSV y el oráculo versionados para comprobar claves, multiplicidad, resultados esperados y aritmética decimal. `python -m pytest -q tests/test_m05_criteria.py` comprueba también el enlace por ID, la detección de omisiones y la comparación de observaciones con dobles del sandbox. La aceptación del producto requiere ejecutar sondas aprobadas contra el candidato en el sandbox. [Contrato de M05](../CONTRACTS.md#integración-local-m05)

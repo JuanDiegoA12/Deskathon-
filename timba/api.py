@@ -3,7 +3,7 @@
 import re
 from os import environ
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal, TypeVar
 from uuid import UUID
 
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Path as HTTPPath, Query, Request, Response, status
@@ -17,7 +17,7 @@ from .orchestrator import Orchestrator, ProjectBusy
 from .web_runtime import (
     ArtifactDownload, ExecutionDenied, ExecutionOptions, RuntimeAvailabilityError, RuntimeBindings, load_runtime,
 )
-from .specialized import AcceptanceCriterion, Blueprint
+from .specialized import AcceptanceCriterion, Analysis, Approach, Blueprint, EvidenceOrigin, ResearchReport, SoftwareFormat
 from .storage import ProjectConflict, ProjectNotFound, SQLiteStore
 
 WEB_ROOT = Path(__file__).with_name("web")
@@ -84,6 +84,31 @@ class Delivery(Contract):
     opening_available: bool = False
 
 
+class ResearchSource(Contract):
+    title: Text
+    url: Text
+    verification: EvidenceOrigin
+
+
+class ResearchFindings(Contract):
+    status: Literal["results", "no_results", "not_available"]
+    sources: list[ResearchSource]
+
+
+class DesignFindings(Contract):
+    format: SoftwareFormat
+    approach: Approach
+    summary: Text
+    deliverables: list[Text]
+
+
+class ProjectFindings(Contract):
+    missing_information: list[Text]
+    research: ResearchFindings | None
+    design: DesignFindings | None
+    validation_checks: list[Text]
+
+
 class EventPage(Contract):
     after: Annotated[int, Field(ge=-1, le=2**63 - 1)] = -1
     limit: Annotated[int, Field(ge=1, le=1000)] = 100
@@ -93,6 +118,19 @@ def get_project_result(project: ProjectState) -> ProjectResult:
     if project.stage is not Stage.COMPLETED:
         raise ProjectConflict(f"Resultado no disponible en el estado {project.stage}.")
     return ProjectResult(project_id=project.id, artifact_refs=project.accepted_artifacts)
+
+
+Output = TypeVar("Output", bound=Contract)
+
+
+def _recorded_output(project: ProjectState, role: AgentRole, model: type[Output]) -> Output | None:
+    result = project.results.get(role)
+    if not result or not result.ok:
+        return None
+    try:
+        return model.model_validate(result.outputs)
+    except ValidationError:
+        return None  # Legacy compositions may have stored a different output shape.
 
 
 def default_database_path() -> str:
@@ -210,6 +248,32 @@ def create_app(
     def read_events(project_id: UUID, page: Annotated[EventPage, Query()]) -> list[ProjectEvent]:
         return store.events(project_id, after=page.after, limit=page.limit)
 
+    @app.get("/projects/{project_id}/findings")
+    def read_findings(project_id: UUID) -> ProjectFindings:
+        project = store.get(project_id)
+        analysis = _recorded_output(project, AgentRole.ANALYST, Analysis)
+        report = _recorded_output(project, AgentRole.RESEARCHER, ResearchReport)
+        design = _recorded_output(project, AgentRole.ARCHITECT, Blueprint)
+        verifier = project.results.get(AgentRole.VALIDATOR)
+        return ProjectFindings(
+            missing_information=analysis.missing_indispensable if analysis else [],
+            research=ResearchFindings(
+                status=report.status,
+                sources=[
+                    ResearchSource(title=source.title, url=source.url, verification=source.verification)
+                    for source in report.sources
+                ],
+            ) if report else None,
+            design=DesignFindings(
+                format=design.format, approach=design.approach,
+                summary=design.summary, deliverables=design.deliverables,
+            ) if design else None,
+            validation_checks=(
+                verifier.validation.checks
+                if project.stage is Stage.FAILED and verifier and verifier.validation else []
+            ),
+        )
+
     @app.get("/projects/{project_id}/result")
     def read_result(project_id: UUID) -> ProjectResult:
         return get_project_result(store.get(project_id))
@@ -218,18 +282,12 @@ def create_app(
     def read_delivery(project_id: UUID) -> Delivery:
         project = store.get(project_id)
         approved = get_project_result(project)
-        architect = project.results.get(AgentRole.ARCHITECT)
+        design = _recorded_output(project, AgentRole.ARCHITECT, Blueprint)
         verifier = project.results.get(AgentRole.VALIDATOR)
-        criteria = []
-        if architect is not None:
-            try:
-                criteria = Blueprint.model_validate(architect.outputs).acceptance_criteria
-            except ValidationError:
-                pass  # Projects from the legacy composition may have a different blueprint.
         downloads = approved_resolver(project.id) is not None
         return Delivery(
             project_id=project.id,
-            criteria=criteria,
+            criteria=design.acceptance_criteria if design else [],
             checks=verifier.validation.checks if verifier and verifier.validation else [],
             artifacts=[
                 DeliveryArtifact(

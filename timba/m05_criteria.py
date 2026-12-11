@@ -1,21 +1,22 @@
 """Validate candidate behavior with operator-authored cases inside the runtime sandbox."""
 
+import json
 from collections.abc import Iterable
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Protocol
 from uuid import UUID, uuid5
 
-from pydantic import Field, ValidationError
+from pydantic import Field, ValidationError, model_validator
 
 from timba.contracts import (
-    AgentRole, Contract, ErrorCode, Stage, TestRequest, TestRunner, Text, ValidationResult,
+    AgentRole, Contract, ErrorCode, JsonData, Stage, TestRequest, TestRunner, Text, ValidationResult,
     operation_id_for,
 )
 from timba.runtime.artifacts import ArtifactStore, safe_path
 from timba.runtime.core import Operations, failure, remaining
 from timba.runtime.process import ProcessResult
-from timba.specialized import Blueprint, SoftwareFormat
+from timba.specialized import AcceptanceCriterion, Blueprint, CriterionId, SoftwareFormat
 from timba.storage import ProjectNotFound, SQLiteStore
 
 
@@ -26,13 +27,22 @@ class ProbeCase(Contract):
     entrypoint: Text
     args: tuple[str, ...] = ()
     stdout: str = ""
+    stdout_json: JsonData | None = None
     stderr: str = ""
     exit_code: Annotated[int, Field(ge=0, le=124)] = 0
+
+
+    @model_validator(mode="after")
+    def one_stdout_expectation(self):
+        if self.stdout and self.stdout_json is not None:
+            raise ValueError("Usa texto exacto o un objeto JSON esperado para stdout.")
+        return self
 
 
 class CriterionProbe(Contract):
     """Cases that the operator has reviewed for one specific acceptance criterion."""
 
+    criterion_id: CriterionId | None = None
     description: Text
     verification: Text
     cases: Annotated[tuple[ProbeCase, ...], Field(min_length=1)]
@@ -53,12 +63,31 @@ class CriterionTestRunner:
         self.sandbox = sandbox
         self.project_store = project_store
         self.operations = Operations()
-        self.probes: dict[tuple[SoftwareFormat, str, str], CriterionProbe] = {}
+        self.legacy_probes: dict[tuple[SoftwareFormat, str, str], CriterionProbe] = {}
+        self.authorized_probes: dict[SoftwareFormat, dict[str, CriterionProbe]] = {}
         for probe in probes:
-            key = (probe.format, probe.description, probe.verification)
-            if key in self.probes:
-                raise ValueError("Hay una sonda duplicada para el mismo criterio.")
-            self.probes[key] = probe
+            if probe.criterion_id is None:
+                key = (probe.format, probe.description, probe.verification)
+                if key in self.legacy_probes:
+                    raise ValueError("Hay una sonda duplicada para el mismo criterio.")
+                self.legacy_probes[key] = probe
+                continue
+            by_id = self.authorized_probes.setdefault(probe.format, {})
+            key_id = probe.criterion_id.casefold()
+            if key_id in by_id:
+                raise ValueError("Hay una sonda duplicada para el mismo formato e ID.")
+            by_id[key_id] = probe
+        if self.legacy_probes and self.authorized_probes:
+            raise ValueError("Usa un catálogo de IDs o sondas antiguas dentro de un despliegue.")
+
+    def acceptance_catalog(self) -> dict[SoftwareFormat, tuple[AcceptanceCriterion, ...]]:
+        return {
+            format: tuple(
+                AcceptanceCriterion(id=probe.criterion_id, description=probe.description, verification=probe.verification)
+                for probe in probes.values()
+            )
+            for format, probes in self.authorized_probes.items()
+        }
 
     def test(self, request: TestRequest) -> ValidationResult:
         deadline = monotonic() + request.timeout_seconds
@@ -100,12 +129,21 @@ class CriterionTestRunner:
     def _test(self, request: TestRequest, blueprint: Blueprint, deadline: float) -> ValidationResult:
         cases_by_criterion = {}
         missing = []
+        authorized = self.authorized_probes.get(blueprint.format, {})
         for criterion in blueprint.acceptance_criteria:
-            probe = self.probes.get((blueprint.format, criterion.description, criterion.verification))
+            if self.authorized_probes:
+                probe = authorized.get(criterion.id.casefold())
+            else:
+                probe = self.legacy_probes.get((blueprint.format, criterion.description, criterion.verification))
             if probe is None:
-                missing.append(f"{criterion.id}: sin casos de prueba autorizados para este criterio.")
+                missing.append(f"{criterion.id}: requiere validación adicional. No hay una sonda autorizada.")
             else:
                 cases_by_criterion[criterion.id] = probe.cases
+        selected = {criterion.id.casefold() for criterion in blueprint.acceptance_criteria}
+        missing.extend(
+            f"{probe.criterion_id}: requiere validación adicional. El blueprint omitió un criterio obligatorio."
+            for key, probe in authorized.items() if key not in selected
+        )
         if missing:
             return ValidationResult(passed=False, checks=missing)
 
@@ -150,4 +188,21 @@ class CriterionTestRunner:
         result = self.sandbox.run(workspace, command, remaining(deadline))
         self._check_cancelled(project_id)
         remaining(deadline)
-        return (result.exit_code, result.stdout, result.stderr) == (case.exit_code, case.stdout, case.stderr)
+        if (result.exit_code, result.stderr) != (case.exit_code, case.stderr):
+            return False
+        if case.stdout_json is None:
+            return result.stdout == case.stdout
+        try:
+            observed = json.loads(result.stdout, object_pairs_hook=_unique_object)
+            return json.dumps(observed, sort_keys=True, allow_nan=False) == json.dumps(
+                case.stdout_json, sort_keys=True, allow_nan=False,
+            )
+        except (ValueError, RecursionError):
+            return False
+
+
+def _unique_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("La salida JSON contiene claves repetidas.")
+    return result

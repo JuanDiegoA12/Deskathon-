@@ -160,13 +160,14 @@ def create_runtime() -> RuntimeBindings:
     from .m05_criteria import CriterionTestRunner
 
     hosts = tuple(item.strip() for item in environ.get("TIMBA_M05_SOURCE_HOSTS", "").split(",") if item.strip())
+    test = CriterionTestRunner(Validator(artifacts, sandbox), artifacts, sandbox, project_store, probes=hooks.probes)
     bindings = RuntimeBindings(
         model=LocalJsonModel(router), search=search, build=ProjectOpenCode(runner, project_store, runtime_id),
-        test=CriterionTestRunner(Validator(artifacts, sandbox), artifacts, sandbox, project_store, probes=hooks.probes),
+        test=test,
         artifact_resolver=ApprovedArtifactResolver(project_store, artifacts),
         source_reader=PublicSourceReader(hosts) if hosts else None,
         model_is_local=True, runners_are_local=False, public_search_topics=topics, runtime_id=runtime_id,
-        inference_timeouts=timeouts,
+        inference_timeouts=timeouts, acceptance_catalog=test.acceptance_catalog(),
     )
     try:
         search.search(SearchRequest(

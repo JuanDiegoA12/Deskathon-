@@ -39,7 +39,7 @@ class SandboxDouble:
 
 
 @pytest.fixture
-def runtime(tmp_path):
+def runtime(tmp_path, request):
     from timba.m05_criteria import CriterionProbe, CriterionTestRunner, ProbeCase
 
     database = tmp_path / "projects.sqlite3"
@@ -58,7 +58,8 @@ def runtime(tmp_path):
     (workspace / "README.md").write_text("Ejecuta python app.py.")
     (workspace / "app.py").write_text('print("AC01: aprobado")\n')
     (workspace / "test_app.py").write_text("def test_app():\n    assert True\n")
-    criteria = [{"id": "AC01", "description": DESCRIPTION, "verification": VERIFICATION}]
+    criterion_id = getattr(request, "param", "AC01")
+    criteria = [{"id": criterion_id, "description": DESCRIPTION, "verification": VERIFICATION}]
     project = projects.transition(project, Stage.VALIDATING, "test_checkpoint", changes={"results": {
         AgentRole.ARCHITECT: AgentResult(
             operation_id=operation_id_for(project.id, Stage.DESIGNING, 0),
@@ -184,3 +185,77 @@ def test_cancellation_stops_further_criterion_probes(runtime):
         verifier.test(request)
     assert error.value.failure.code == ErrorCode.CANCELLED
     assert len(sandbox.commands) == 2
+
+
+def test_stable_ids_match_authorized_cases_independently_of_wording(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    authorized = probe.model_copy(update={
+        "criterion_id": "AC01", "description": "Suma aritmética", "verification": "Salida de terminal",
+    })
+
+    result = runner((authorized,)).test(request)
+
+    assert result.passed and len(sandbox.commands) == 3
+    assert result.checks[0].startswith("AC01:")
+
+
+def test_model_cannot_omit_an_authorized_criterion(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    required = tuple(probe.model_copy(update={"criterion_id": key}) for key in ("AC01", "EXTRA"))
+
+    result = runner(required).test(request)
+
+    assert not result.passed and not result.repairable
+    assert any(check.startswith("EXTRA:") for check in result.checks)
+    assert not sandbox.commands
+
+
+def test_model_cannot_select_a_format_without_authorized_cases(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    authorized = probe.model_copy(update={"criterion_id": "AC01", "format": "script"})
+
+    result = runner((authorized,)).test(request)
+
+    assert not result.passed and not result.repairable
+    assert any(check.startswith("AC01:") for check in result.checks)
+    assert not sandbox.commands
+
+
+def test_json_observation_checks_values_and_rejects_duplicate_keys(runtime):
+    runner, probe, request, sandbox, _ = runtime
+    case = probe.cases[0].model_copy(update={"stdout": "", "stdout_json": {"sum": 7}})
+    approved = probe.model_copy(update={"criterion_id": "AC01", "cases": (case,)})
+    sandbox.outputs[("2", "5")] = '{ "sum": 7 }\n'
+    assert runner((approved,)).test(request).passed
+
+    sandbox.outputs[("2", "5")] = '{"sum": 5, "sum": 7}'
+    result = runner((approved,)).test(request)
+    assert not result.passed and result.repairable
+
+
+@pytest.mark.parametrize("runtime", ["ATS_RECONCILIACION"], indirect=True)
+def test_ats_oracle_compares_observed_behavior_without_exposing_expected_values(runtime):
+    import json
+
+    from tests.acceptance.ats_probes import ats_probes
+
+    runner, _, request, sandbox, _ = runtime
+    (approved,) = ats_probes()
+    adapter = runner((approved,))
+    (criterion,) = adapter.acceptance_catalog()[approved.format]
+    assert criterion.id == "ATS_RECONCILIACION"
+    assert set(criterion.model_dump()) == {"id", "description", "verification"}
+    first, reordered = approved.cases
+    assert first.args != reordered.args
+    assert first.stdout_json == reordered.stdout_json
+
+    sandbox.outputs = {case.args: json.dumps(case.stdout_json) for case in approved.cases}
+    assert adapter.test(request).passed
+    assert len(sandbox.commands) == 1 + len(approved.cases)
+
+    incorrect = json.loads(sandbox.outputs[reordered.args])
+    incorrect["CENT-POS"]["delta"] = "0.00"
+    sandbox.outputs[reordered.args] = json.dumps(incorrect)
+    result = runner((approved,)).test(request)
+    assert not result.passed and result.repairable
+    assert any(reordered.name in check for check in result.checks)

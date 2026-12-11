@@ -18,7 +18,7 @@ from .contracts import (
 )
 from .environment import AuthorizedResource, AuthorizedSystem, EnvironmentExplorer, PortableId
 from .public_research import PublicSourceReader
-from .specialized import InferenceTimeouts, PrivacyPolicy, Topic, create_specialized_agents
+from .specialized import AcceptanceCatalog, InferenceTimeouts, PrivacyPolicy, Topic, create_specialized_agents
 
 _SENSITIVE = re.compile(
     r"-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----"
@@ -105,6 +105,7 @@ class RuntimeBindings:
     source_reader: PublicSourceReader | None = None
     artifact_resolver: ArtifactResolver | None = None
     inference_timeouts: InferenceTimeouts = field(default_factory=InferenceTimeouts)
+    acceptance_catalog: AcceptanceCatalog = field(default_factory=dict)
 
     def __post_init__(self):
         ports = ((self.model, "generate"), (self.search, "search"), (self.build, "build"), (self.test, "test"))
@@ -163,7 +164,7 @@ class RuntimeBindings:
             build=self.build if self.runners_are_local else _PublicBuild(self.build),
             test=self.test if self.runners_are_local else _PublicTest(self.test),
             privacy=policy, environment=environment, source_reader=self.source_reader,
-            inference_timeouts=self.inference_timeouts,
+            inference_timeouts=self.inference_timeouts, acceptance_catalog=self.acceptance_catalog,
         )
 
 

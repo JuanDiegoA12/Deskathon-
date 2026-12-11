@@ -84,7 +84,7 @@ def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, mo
         isolated_execute=lambda *args: pytest.fail("No OpenCode on factory initialization"),
         free_model_check=lambda model: False,
         probes=(CriterionProbe(
-            description="Salida exacta", verification="Caso aprobado",
+            criterion_id="SALIDA_JSON", description="Salida exacta", verification="Caso aprobado",
             cases=(ProbeCase(name="caso", entrypoint="app.py"),),
         ),),
     )
@@ -108,6 +108,9 @@ def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, mo
     assert isinstance(runtime, RuntimeBindings)
     assert runtime.model_is_local and not runtime.runners_are_local
     assert runtime.artifact_resolver is not None
+    (authorized_criterion,) = runtime.acceptance_catalog["cli"]
+    assert authorized_criterion.id == "SALIDA_JSON"
+    assert "cases" not in authorized_criterion.model_dump()
     assert runtime.inference_timeouts.model_dump() == {"analyst": 60, "researcher": 60, "architect": 180}
     monkeypatch.setenv("TIMBA_M05_ARCHITECT_TIMEOUT_SECONDS", "240")
     assert create_runtime().inference_timeouts.architect == 240

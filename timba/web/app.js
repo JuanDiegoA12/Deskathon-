@@ -30,6 +30,16 @@ const eventNames = new Map([
   ["requirements_incomplete", "Información indispensable pendiente"]
 ]);
 
+const formatNames = new Map([
+  ["web_app", "Aplicación web"], ["extension", "Extensión"],
+  ["erp_module", "Módulo ERP"], ["script", "Script de automatización"],
+  ["cli", "Herramienta de línea de comandos"], ["integration", "Integración"]
+]);
+const approachNames = new Map([
+  ["reuse", "Reutilizar software existente"], ["adapt", "Adaptar software existente"],
+  ["integrate", "Integrar sistemas"], ["build", "Construir software nuevo"]
+]);
+
 const terminalStages = new Set(["completed", "failed", "cancelled"]);
 const stageRoles = new Map(agents.map(agent => [agent.stage, agent.role]));
 stageRoles.set("repairing", "builder");
@@ -158,6 +168,7 @@ function navigate() {
     mutating: false,
     execution: null,
     executionLoaded: false,
+    findingsRevision: null,
     deliveryLoaded: false
   };
   const library = view.screen === "library";
@@ -197,6 +208,8 @@ function resetWorkspace() {
   show("project-loading", selectingProject);
   show("project-retry", false);
   show("project-content", false);
+  show("findings-panel", false);
+  show("reload-findings", false);
   show("delivery-panel", false);
   show("execution-form", false);
   show("execution-record", false);
@@ -211,8 +224,9 @@ function resetWorkspace() {
   ui("topic-options").replaceChildren();
   ui("execution-form").reset();
   ui("execution-record").replaceChildren();
+  ui("findings-result").replaceChildren();
   ui("delivery-result").replaceChildren();
-  for (const id of ["project-feedback", "execution-feedback", "events-feedback"]) feedback(id, "");
+  for (const id of ["project-feedback", "execution-feedback", "events-feedback", "findings-feedback"]) feedback(id, "");
   renderEvents(view);
 }
 
@@ -423,14 +437,13 @@ function workflowStates(current) {
   for (const event of current.events) {
     const role = eventRole(event);
     if (event.kind === "stage_completed" && role && event.data?.role) states.set(role, "done");
+    if (event.kind === "project_completed" && role === "validator") states.set(role, "done");
     if (event.kind === "repair_requested") states.set("validator", "warning");
     if (event.kind === "project_failed" || event.kind === "requirements_incomplete") {
       if (role) states.set(role, "error");
     }
   }
-  if (project?.stage === "completed") {
-    for (const agent of agents) states.set(agent.role, "done");
-  } else if (project?.stage === "cancelled") {
+  if (project?.stage === "cancelled") {
     for (const agent of agents) {
       if (states.get(agent.role) !== "done") states.set(agent.role, "cancelled");
     }
@@ -458,7 +471,9 @@ function renderWorkflow(current) {
     const title = node("p", "step-title", agent.name);
     title.append(node("span", "agent-code", agent.code));
     details.append(title, node("p", "step-text", agent.detail));
-    const label = project?.stage === "repairing" && agent.role === "builder" ? "Reparando" : labels[state];
+    let label = labels[state];
+    if (project?.stage === "repairing" && agent.role === "builder") label = "Reparando";
+    if (project?.stage === "completed" && state === "waiting") label = "Sin registro";
     item.append(marker, details, badge(node("span", "badge"), label, state === "cancelled" ? "warning" : state));
     list.append(item);
   }
@@ -538,10 +553,77 @@ function safeDownload(value) {
   }
 }
 
-function deliveryGroup(heading, list) {
+function resultGroup(heading, ...body) {
   const section = node("section", "delivery-group");
-  section.append(node("h3", null, heading), list);
+  section.append(node("h3", null, heading), ...body);
   return section;
+}
+
+function resultList(entries) {
+  const list = node("ul", "delivery-list");
+  for (const entry of entries) list.append(node("li", null, entry));
+  return list;
+}
+
+function publicSourceLink(source) {
+  try {
+    const url = new URL(source.url);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return null;
+    const link = node("a", null, source.title);
+    link.href = url.href;
+    link.rel = "noreferrer";
+    return link;
+  } catch {
+    return null;
+  }
+}
+
+function renderFindings(findings) {
+  const groups = [];
+  if (findings.missing_information.length) {
+    groups.push(resultGroup("Información pendiente", resultList(findings.missing_information)));
+  }
+  if (findings.research) {
+    const { status, sources } = findings.research;
+    const list = node("ul", "delivery-list");
+    for (const source of sources) {
+      const item = node("li");
+      const provenance = source.verification === "source_read" ? "Fuente leída" : "Resultado de búsqueda";
+      item.append(publicSourceLink(source) || node("span", null, source.title), document.createTextNode(` · ${provenance}`));
+      list.append(item);
+    }
+    const empty = status === "not_available" ? "La investigación no estuvo disponible." : "La investigación no registró fuentes.";
+    groups.push(resultGroup("Fuentes de investigación", sources.length ? list : node("p", "empty", empty)));
+  }
+  if (findings.design) {
+    const { format, approach, summary, deliverables } = findings.design;
+    const decision = [formatNames.get(format), approachNames.get(approach)].filter(Boolean).join(" · ");
+    groups.push(resultGroup("Solución propuesta", node("p", "result-copy", decision),
+      node("p", "result-copy", summary), resultList(deliverables)));
+  }
+  if (findings.validation_checks.length) {
+    groups.push(resultGroup("Comprobaciones registradas", resultList(findings.validation_checks)));
+  }
+  ui("findings-result").replaceChildren(...groups);
+  show("findings-panel", groups.length > 0);
+}
+
+async function readFindings(current) {
+  const { revision, stage } = current.project;
+  if (stage === "queued" || current.findingsRevision === revision) return;
+  try {
+    const findings = await request(projectPath(current, "/findings"), { signal: current.controller.signal });
+    if (current !== view) return;
+    renderFindings(findings);
+    current.findingsRevision = revision;
+    feedback("findings-feedback", "");
+    show("reload-findings", false);
+  } catch (error) {
+    if (current !== view) return;
+    feedback("findings-feedback", errorText(error, "No se pudieron consultar los hallazgos del proyecto."), "error");
+    show("findings-panel", true);
+    show("reload-findings", true);
+  }
 }
 
 function renderDelivery(delivery) {
@@ -554,14 +636,15 @@ function renderDelivery(delivery) {
     item.append(node("strong", null, criterion.id), document.createTextNode(` · ${criterion.description}${verification}`));
     criteria.append(item);
   }
-  const checks = node("ul", "delivery-list");
-  for (const check of delivery.checks) checks.append(node("li", null, check));
+  const checks = resultList(delivery.checks);
   const artifacts = node("ul", "deliverable-list");
+  let downloadable = false;
   for (const artifact of delivery.artifacts) {
     const item = node("li");
     item.append(node("span", null, artifact.ref));
     const url = safeDownload(artifact.download_url);
     if (url) {
+      downloadable = true;
       const link = node("a", "button button-secondary", "Descargar");
       link.href = url;
       link.download = "";
@@ -572,11 +655,18 @@ function renderDelivery(delivery) {
     }
     artifacts.append(item);
   }
-  content.replaceChildren(
-    deliveryGroup("Archivos", artifacts.childElementCount ? artifacts : node("p", "empty", "No hay archivos publicados.")),
-    deliveryGroup("Criterios de aceptación", criteria.childElementCount ? criteria : node("p", "empty", "No hay criterios registrados.")),
-    deliveryGroup("Comprobaciones", checks.childElementCount ? checks : node("p", "empty", "No hay comprobaciones registradas."))
+  const groups = [
+    resultGroup("Archivos", artifacts.childElementCount ? artifacts : node("p", "empty", "No hay archivos publicados."))
+  ];
+  if (downloadable) {
+    groups.push(resultGroup("Cómo usar la entrega", node("p", "result-copy",
+      "Descarga el archivo y descomprímelo si es un ZIP. Si incluye un README, ábrelo para consultar las instrucciones del proyecto.")));
+  }
+  groups.push(
+    resultGroup("Criterios de aceptación", criteria.childElementCount ? criteria : node("p", "empty", "No hay criterios registrados.")),
+    resultGroup("Comprobaciones", checks.childElementCount ? checks : node("p", "empty", "No hay comprobaciones registradas."))
   );
+  content.replaceChildren(...groups);
 }
 
 async function readDelivery(current) {
@@ -609,7 +699,7 @@ function refreshProject(current) {
       if (current !== view) return;
       feedback("project-feedback", "");
       renderProject(current, project);
-      await Promise.all([readEvents(current), readExecution(current), readDelivery(current)]);
+      await Promise.all([readEvents(current), readExecution(current), readFindings(current), readDelivery(current)]);
     } catch (error) {
       if (current !== view) return;
       show("project-loading", false);
@@ -785,6 +875,7 @@ ui("reuse-brief").addEventListener("click", () => {
 ui("reload-runtime").addEventListener("click", () => loadRuntime(view));
 ui("reload-project").addEventListener("click", () => refreshProject(view));
 ui("reload-events").addEventListener("click", () => refreshProject(view));
+ui("reload-findings").addEventListener("click", () => refreshProject(view));
 ui("reload-library").addEventListener("click", () => loadLibrary(view));
 ui("more-events").addEventListener("click", () => {
   view.visibleEvents += 8;
