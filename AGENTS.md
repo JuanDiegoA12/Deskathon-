@@ -27,6 +27,25 @@
 - Protege secretos y datos privados. Envía información privada únicamente con autorización y ejecuta código generado o no confiable solo en un entorno seguro autorizado. Mantén los controles de seguridad y sus validaciones.
 - Reporta solo investigaciones y pruebas reales. Evita operaciones destructivas y solicita autorización antes de cambiar `main` o hacer push.
 
+## IDENTIDAD GIT Y AUTORÍA
+
+1. Cada integrante usa exclusivamente su identidad Git autorizada. Matu usa `Matu <324735343+mateocumbe-jpg@users.noreply.github.com>`. Juan usa su identidad verificada de `JuanDiegoA12`.
+2. Usa nombres y correos comprobados.
+3. Reserva «Timba y Desarrollo» para identificar al proyecto. Queda prohibido usarlo como autor.
+4. Configura Git exclusivamente en el repositorio. La configuración global queda fuera del alcance.
+5. Comprueba autor y committer antes de cada commit con `python3 scripts/check_git_identity.py effective`. Revisa las variables de entorno que puedan sustituirlos.
+6. Comprueba ambos campos del objeto creado después de cada commit con `python3 scripts/check_git_identity.py commit HEAD`.
+7. Antes de cada push, consulta la referencia remota y comprueba todos los commits nuevos con `python3 scripts/check_git_identity.py range <SHA-remoto> HEAD`.
+8. Detén la publicación si la identidad es incorrecta o no se puede verificar.
+9. Atribuye cambios a otra persona solo con autorización.
+10. Las invitaciones a colaboradores y los cambios de permisos quedan fuera del alcance.
+11. Conserva la autoría legítima al integrar cambios de Juan.
+12. Los subagentes tienen prohibido cambiar la identidad Git.
+
+La configuración local debe tener `user.useConfigOnly=true`. Los hooks versionados están en `.githooks`. Usa `git config --local core.hooksPath .githooks` únicamente si la copia carece de hooks activos que deban preservarse. Si existen, integra el control con esos hooks previa revisión. Las comprobaciones manuales también se aplican al usar comandos de bajo nivel o clientes que omitan los hooks.
+
+Después de cada push autorizado, consulta la referencia remota y confirma que coincide con el SHA previsto. Comprueba en GitHub los autores y committers de los commits publicados. Los commits nuevos de Matu deben vincularse a `mateocumbe-jpg`. Comunica cualquier discrepancia o imposibilidad de verificar la atribución.
+
 ## Comunicación y trazabilidad
 
 Al terminar, usa estos campos con una línea breve por campo. Incluye los archivos modificados en IMPLEMENTADO. En SUPERPOWERS, indica las habilidades aplicadas. En TIMBA SKILLS, indica las rutas `SKILL.md` consultadas y cuáles aplicaste. En CONTEXTO, enumera los documentos consultados. En SUBAGENTES, indica cantidad, responsabilidad y resultado. En PRUEBAS, comunica las comprobaciones ejecutadas y sus resultados reales.
