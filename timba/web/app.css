@@ -198,6 +198,16 @@ h1 {
 
 .request-form { padding: 20px 22px; }
 .request-form label { display: block; margin-bottom: 8px; font-size: .9rem; font-weight: 690; }
+.access-dialog { width: min(420px, calc(100% - 32px)); padding: 0; color: var(--ink); }
+.access-dialog::backdrop { background: rgb(24 44 37 / .65); }
+.access-dialog input {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid #bbc7bc;
+  border-radius: 9px;
+  background: #fbfcf9;
+  color: var(--ink);
+}
 textarea {
   display: block;
   width: 100%;

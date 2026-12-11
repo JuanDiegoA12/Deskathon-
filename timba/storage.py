@@ -2,11 +2,14 @@
 
 import fcntl
 import json
+import os
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Lock
 from uuid import UUID, uuid4
 
 from .contracts import (
@@ -22,11 +25,47 @@ class ProjectConflict(Exception):
     pass
 
 
+_DATABASE_CREATION = Lock()
+
+
+def _prepare_database(path: Path) -> None:
+    # Closing a separate descriptor for an existing SQLite file would release
+    # POSIX locks held by other connections to that file in this process.
+    with _DATABASE_CREATION:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+            raise PermissionError("La base debe ser un archivo regular del usuario del servicio.")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            path.chmod(0o600, follow_symlinks=False)
+
+
+@contextmanager
+def _private_lock_file(name: str, directory: int) -> Iterator[int]:
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+    fd = os.open(name, flags, 0o600, dir_fd=directory)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid():
+            raise PermissionError("El bloqueo debe ser un archivo regular del usuario del servicio.")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            os.fchmod(fd, 0o600)
+        yield fd
+    finally:
+        os.close(fd)
+
+
 class SQLiteStore:
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock_dir = self.path.with_name(f"{self.path.name}.locks")
+        _prepare_database(self.path)
         with closing(self._connect()) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS projects (
@@ -192,14 +231,20 @@ class SQLiteStore:
     @contextmanager
     def execution(self, project_id: UUID) -> Iterator[bool]:
         """Serialize workers on the same host without holding a database transaction."""
-        self.lock_dir.mkdir(exist_ok=True)
-        with (self.lock_dir / f"{project_id}.lock").open("a+b") as lock:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                yield False
-            else:
+        self.lock_dir.mkdir(mode=0o700, exist_ok=True)
+        directory = os.open(self.lock_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(directory)
+            if info.st_uid != os.geteuid():
+                raise PermissionError("El directorio de bloqueos debe pertenecer al usuario del servicio.")
+            if stat.S_IMODE(info.st_mode) != 0o700:
+                os.fchmod(directory, 0o700)
+            with _private_lock_file(f"{project_id}.lock", directory) as lock:
                 try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    yield False
+                else:
                     yield True
-                finally:
-                    fcntl.flock(lock, fcntl.LOCK_UN)
+        finally:
+            os.close(directory)

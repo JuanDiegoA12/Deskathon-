@@ -4,12 +4,13 @@ import os
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
+from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from uuid import UUID
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from timba.contracts import RuntimeFailure, Stage
+from timba.contracts import AgentRole, RuntimeFailure, Stage
 from timba.runtime.artifacts import ArtifactStore, artifact_files
 from timba.runtime.core import has_known_secret
 from timba.storage import ProjectNotFound, SQLiteStore
@@ -50,6 +51,27 @@ def _read_file(root_fd: int, relative: Path, limit: int) -> bytes:
             return content
 
 
+def artifact_zip(directory: Path) -> bytes:
+    """Package bounded, regular files using stable ZIP metadata."""
+    files = artifact_files(directory)
+    buffer = BytesIO()
+    remaining = _MAX_ARTIFACT_BYTES
+    with _open_directories(directory) as root_fd, ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
+        for path in files:
+            relative = path.relative_to(directory)
+            name = relative.as_posix()
+            if ":" in name or has_known_secret(name):
+                raise ValueError("El nombre del archivo no cumple las condiciones de descarga.")
+            content = _read_file(root_fd, relative, min(remaining, _MAX_FILE_BYTES))
+            if has_known_secret(content.decode(errors="ignore")):
+                raise ValueError("El artefacto contiene una posible credencial.")
+            remaining -= len(content)
+            archive.writestr(ZipInfo(name), content, compress_type=ZIP_DEFLATED)
+    if buffer.tell() > _MAX_ARTIFACT_BYTES:
+        raise ValueError("El ZIP supera el tamaño permitido.")
+    return buffer.getvalue()
+
+
 class ApprovedArtifactResolver:
     def __init__(self, store: SQLiteStore, artifacts: ArtifactStore):
         self._store = store
@@ -61,24 +83,12 @@ class ApprovedArtifactResolver:
             if project.stage != Stage.COMPLETED or ref not in project.accepted_artifacts:
                 return None
 
-            directory = self._artifacts.resolve(project_id, ref)
-            files = artifact_files(directory)
-            buffer = BytesIO()
-            remaining = _MAX_ARTIFACT_BYTES
-            with _open_directories(directory) as root_fd, ZipFile(buffer, "w", ZIP_DEFLATED) as archive:
-                for path in files:
-                    relative = path.relative_to(directory)
-                    name = relative.as_posix()
-                    if ":" in name or has_known_secret(name):
-                        return None
-                    content = _read_file(root_fd, relative, min(remaining, _MAX_FILE_BYTES))
-                    if has_known_secret(content.decode(errors="ignore")):
-                        return None
-                    remaining -= len(content)
-                    archive.writestr(ZipInfo(name), content, compress_type=ZIP_DEFLATED)
-            if buffer.tell() > _MAX_ARTIFACT_BYTES:
-                return None
+            content = artifact_zip(self._artifacts.resolve(project_id, ref))
+            validation = project.results[AgentRole.VALIDATOR].validation
+            if validation is not None and validation.security is not None:
+                if validation.security.artifact_digests.get(ref) != sha256(content).hexdigest():
+                    return None
         except (OSError, ProjectNotFound, RuntimeFailure, ValueError):
             return None
 
-        return ArtifactDownload(filename=f"artefacto-{ref}.zip", content=buffer.getvalue())
+        return ArtifactDownload(filename=f"artefacto-{ref}.zip", content=content)

@@ -8,19 +8,19 @@ La ejecución integral está pendiente. En la comprobación de M08, la rama de J
 
 En el equipo de Juan, prepara el entorno Python, el contexto Docker rootless y la imagen aprobada, el modelo Ollama local y la búsqueda SearXNG autorizada. El módulo `TrustedDeployment` debe aportar OpenCode aislado, verificación de precio cero y el catálogo de sondas independientes. Usa `FREE_ONLY=true`, `MAX_COST_USD=0`, un volumen local privado y los temas públicos de conciliación contable y CSV que habilite el operador. Carga los casos ATS antes de iniciar. [Arranque y configuración](../README.md#arranque-del-runtime-local) · [Catálogo y sondas ATS](aceptacion-ats.md)
 
-Desde la raíz del repositorio, con el entorno y despliegue preparados, usa una base dedicada para la sesión de demostración.
+Desde la raíz del repositorio, con el entorno, el token local y el despliegue preparados, usa una base dedicada para la sesión de demostración.
 
 ```bash
 export TIMBA_DB="$PWD/timba-m08-demo.sqlite3"
 TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime \
-  python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
+  python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1 --no-proxy-headers --limit-concurrency 16
 ```
 
-Consulta `curl -fsS http://127.0.0.1:8000/runtime` desde otra terminal. Para el recorrido completo, verifica `available: true`, los temas requeridos y `downloads: true`. Si el arranque falla, muestra el diagnóstico disponible o la ausencia del servidor, y pasa a la comprobación controlada al final del guion.
+Consulta la disponibilidad desde la interfaz autenticada o mediante la lectura de evidencia de abajo. Para el recorrido completo, verifica `available: true`, los temas requeridos y `downloads: true`. Si el arranque falla, muestra el diagnóstico disponible o la ausencia del servidor, y pasa a la comprobación controlada al final del guion.
 
 ## Solicitud para pegar
 
-> Necesito una CLI local en Python para conciliar dos listados CSV sintéticos, uno de movimientos ATS y otro contable. Ambos usan UTF-8, coma y el encabezado `clave,importe`. El punto de entrada es `app.py`. Recibe el contenido de cada listado en `--csv-a` y `--csv-b`, respectivamente, y exporta el reporte JSON por la salida estándar. Una ejecución correcta sale con código cero y con la salida de errores vacía. Conserva la clave como texto, incluidos los ceros iniciales.
+> Necesito una CLI local en Python para conciliar dos listados CSV sintéticos, uno de movimientos ATS y otro contable. Ambos usan UTF-8, coma y el encabezado `clave,importe`. El punto de entrada es `app.py`. Recibe el contenido de cada listado en `--csv-a` y `--csv-b`, respectivamente, y exporta el reporte JSON por la salida estándar. Una ejecución correcta sale con código cero y con la salida de errores vacía. Para un CSV sin las columnas requeridas, usa código 2, stdout vacío y el mensaje `entrada CSV inválida` en stderr con nueva línea. Conserva la clave como texto, incluidos los ceros iniciales.
 >
 > Exporta un objeto JSON por clave con los campos `estado`, `a`, `b` y `delta`. Los arreglos `a` y `b` conservan todos los importes de cada lado, ordenados por valor ascendente y escritos como cadenas con dos decimales. Si falta un lado, su arreglo queda vacío. Distingue `coincidencia`, `diferencia`, `solo_a`, `solo_b`, `duplicado_a` y `duplicado_b`. Si una clave es única en ambos lados, `delta` es A menos B con precisión decimal, representado como cadena con dos decimales y signo negativo cuando corresponda. Para claves faltantes o duplicadas, usa `null`. El resultado lógico debe conservarse si cambia el orden de las filas.
 >
@@ -46,13 +46,17 @@ python app.py --csv-a "$(cat listado-a.csv)" --csv-b "$(cat listado-b.csv)" > re
 En otra terminal, sustituye `UUID_DE_LA_INTERFAZ`. La API devuelve estado, eventos y hallazgos registrados. La entrega está disponible cuando el proyecto completa. Para más de 100 eventos, vuelve a consultar con la última secuencia como `after`.
 
 ```bash
+timba_get() {
+  printf 'Authorization: Bearer %s\n' "$TIMBA_API_TOKEN" | curl -fsS -H @- "$1"
+}
+timba_get "http://127.0.0.1:8000/runtime"
 PROJECT_ID=UUID_DE_LA_INTERFAZ
 BASE="http://127.0.0.1:8000/projects/$PROJECT_ID"
-curl -fsS "$BASE"
-curl -fsS "$BASE/events?after=-1&limit=100"
-curl -fsS "$BASE/findings"
+timba_get "$BASE"
+timba_get "$BASE/events?after=-1&limit=100"
+timba_get "$BASE/findings"
 # Después de que el estado sea completed
-curl -fsS "$BASE/delivery"
+timba_get "$BASE/delivery"
 ```
 
 Al cerrar, registra la revisión del código, el UUID, el estado final, los eventos, la elección del plano, los resultados de las sondas y, si hubo descarga, la referencia y el SHA-256. Conserva únicamente evidencia autorizada para la audiencia.

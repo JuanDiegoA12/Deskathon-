@@ -1,3 +1,4 @@
+from hashlib import sha256
 from io import BytesIO
 from random import Random
 from uuid import uuid4
@@ -5,7 +6,7 @@ from zipfile import ZipFile
 
 import pytest
 
-from timba.contracts import AgentResult, AgentRole, Stage, ValidationResult, operation_id_for
+from timba.contracts import AgentResult, AgentRole, SecurityReport, Stage, ValidationResult, operation_id_for
 from timba.runtime.artifacts import ArtifactStore
 from timba.storage import SQLiteStore
 
@@ -21,20 +22,23 @@ def workspace(tmp_path):
     return store, artifacts, ApprovedArtifactResolver(store, artifacts)
 
 
-def approved_project(store, refs):
-    project = store.create("Ejemplo de entrega")
+def complete_project(store, project, refs, security=None):
     builder = AgentResult(
         operation_id=operation_id_for(project.id, Stage.BUILDING, 0),
         role=AgentRole.BUILDER, ok=True, artifact_refs=refs,
     )
     validator = AgentResult(
         operation_id=operation_id_for(project.id, Stage.VALIDATING, 0),
-        role=AgentRole.VALIDATOR, ok=True, validation=ValidationResult(passed=True),
+        role=AgentRole.VALIDATOR, ok=True, validation=ValidationResult(passed=True, security=security),
     )
     return store.transition(project, Stage.COMPLETED, "project_completed", changes={
         "accepted_artifacts": refs,
         "results": {AgentRole.BUILDER: builder, AgentRole.VALIDATOR: validator},
     })
+
+
+def approved_project(store, refs):
+    return complete_project(store, store.create("Ejemplo de entrega"), refs)
 
 
 def put_artifact(artifacts, project_id, ref):
@@ -214,3 +218,41 @@ def test_zip_entries_use_stable_metadata(workspace):
     delivered = resolve(project.id, ref)
     with ZipFile(BytesIO(delivered.content)) as archive:
         assert archive.getinfo("resultado.txt").date_time == (1980, 1, 1, 0, 0, 0)
+
+
+def test_artifact_zip_is_the_same_package_delivered_for_legacy_projects(workspace):
+    from timba.m05_artifacts import artifact_zip
+
+    store, artifacts, resolve = workspace
+    ref = str(uuid4())
+    project = approved_project(store, [ref])
+    directory = put_artifact(artifacts, project.id, ref)
+    (directory / "resultado.txt").write_text("Dato sintético")
+
+    assert artifact_zip(directory) == resolve(project.id, ref).content
+
+
+@pytest.mark.parametrize("change", ["unchanged", "changed_file", "missing_digest"])
+def test_sealed_download_requires_the_approved_package(workspace, change):
+    from timba.m05_artifacts import artifact_zip
+
+    store, artifacts, resolve = workspace
+    ref = str(uuid4())
+    project = store.create("Ejemplo de entrega sellada")
+    directory = put_artifact(artifacts, project.id, ref)
+    document = directory / "resultado.txt"
+    document.write_text("Dato sintético")
+    expected_zip = artifact_zip(directory)
+    digests = {} if change == "missing_digest" else {ref: sha256(expected_zip).hexdigest()}
+    security = SecurityReport(controls=(), artifact_digests=digests)
+    complete_project(store, project, [ref], security)
+    if change == "changed_file":
+        document.write_text("Contenido editado")
+
+    download = resolve(project.id, ref)
+
+    if change == "unchanged":
+        assert download is not None
+        assert download.content == expected_zip
+    else:
+        assert download is None

@@ -1,5 +1,11 @@
 # Progreso
 
+## M10 · Defensa en profundidad
+
+- **Fábrica.** Token Bearer local obligatorio, validación de cliente, Host y Origin, límite de cuerpo, errores públicos saneados y SQLite privada. Los flujos de la interfaz preservan la autenticación también para descargar. Se bloquean credenciales reconocibles antes de transferir entradas o resultados estructurados a la siguiente etapa.
+- **Entrega.** Perfil por formato y alcance determinado por el núcleo, compuerta de seguridad con observaciones independientes y sello SHA-256 del ZIP. La validación falla si falta evidencia aplicable o cambia el candidato. El ATS conserva sus insumos y resultados esperados bajo control del operador y agrega una observación de entrada inválida.
+- **Evidencia y límites.** [Modelo de amenazas, matriz y puesta en marcha](docs/SECURITY.md). Se verificó el flujo HTTP y un ZIP sintético sellado. Los adaptadores de Juan conservan sus archivos. Los servicios aislados, la prueba íntegra del ATS y los escáneres externos quedan pendientes.
+
 ## M09 · Auditoría para la primera ejecución real
 
 - **ATS.** El criterio público ahora explicita ceros iniciales, lado ausente, salida 0 y stderr vacío. Conserva entradas y resultados esperados en las sondas del operador. El [checklist para Juan](README.md#checklist-de-primera-ejecución) y el guion distinguen disponibilidad, generación, aprobación y uso del ZIP.

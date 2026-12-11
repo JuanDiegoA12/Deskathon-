@@ -68,12 +68,18 @@ def test_api_rejects_unknown_projects_and_invalid_input(client):
 def test_api_import_does_not_open_configured_database(tmp_path, monkeypatch):
     database = tmp_path / "configured.sqlite3"
     monkeypatch.setenv("TIMBA_DB", str(database))
+    token = "fixture_" * 5
+    monkeypatch.setenv("TIMBA_API_TOKEN", token)
 
     process = subprocess.run([sys.executable, "-c", "import timba.api"], capture_output=True, text=True)
 
     assert process.returncode == 0, process.stderr
     assert not database.exists()
-    response = TestClient(create_default_app()).post("/projects", json={"brief": "Solicitud"})
+    client = TestClient(
+        create_default_app(), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    response = client.post("/projects", json={"brief": "Solicitud"})
     assert response.status_code == 201
     assert SQLiteStore(database).get(UUID(response.json()["id"])).brief == "Solicitud"
 

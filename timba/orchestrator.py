@@ -9,6 +9,7 @@ from .contracts import (
     AgentResult, AgentRole, AgentTask, ErrorCode, Failure, JsonData, ProjectState,
     RuntimeFailure, Stage, TERMINAL_STAGES, ValidationResult, operation_id_for,
 )
+from .security import SecurityProfile, security_approved
 from .storage import ProjectConflict, SQLiteStore
 
 NEXT_STAGE = {
@@ -122,6 +123,15 @@ class Orchestrator:
         )
 
     def _record(self, state: ProjectState, task: AgentTask, result: AgentResult) -> ProjectState:
+        validation = result.validation
+        if validation is not None and validation.passed:
+            architect = state.results.get(AgentRole.ARCHITECT)
+            recorded = architect.outputs.get("security_profile") if architect else None
+            if recorded is not None and not self._can_approve(state, recorded, validation):
+                result = result.model_copy(update={"validation": ValidationResult(
+                    passed=False, checks=["Falta evidencia obligatoria de seguridad."],
+                    security=validation.security,
+                )})
         data: JsonData = {"role": result.role.value, "operation_id": str(task.operation_id), "attempt": task.attempt}
         changes = {"results": {**state.results, result.role: result}}
         if result.error is not None:
@@ -142,6 +152,14 @@ class Orchestrator:
         return self.store.transition(
             state, NEXT_STAGE[state.stage], "stage_completed", data=data, changes=changes
         )
+
+    @staticmethod
+    def _can_approve(state: ProjectState, recorded: object, validation: ValidationResult) -> bool:
+        try:
+            profile = SecurityProfile.model_validate(recorded)
+        except ValidationError:
+            return False
+        return security_approved(profile, validation.security, _candidate(state))
 
     def _record_validation(
         self, state: ProjectState, validation: ValidationResult, data: JsonData, changes: dict,

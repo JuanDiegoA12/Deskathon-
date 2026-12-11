@@ -14,6 +14,8 @@ from timba.api import create_default_app
 )
 def test_runtime_unavailability_explains_safe_next_step(tmp_path, monkeypatch, factory, reason, action):
     monkeypatch.setenv("TIMBA_DB", str(tmp_path / "projects.sqlite3"))
+    token = "fixture_" * 5
+    monkeypatch.setenv("TIMBA_API_TOKEN", token)
     monkeypatch.delenv("TIMBA_M05_DEPLOYMENT", raising=False)
     internal_detail = "detalle privado del plugin de prueba"
     if factory is None:
@@ -25,7 +27,10 @@ def test_runtime_unavailability_explains_safe_next_step(tmp_path, monkeypatch, f
     )
     monkeypatch.syspath_prepend(str(tmp_path))
 
-    client = TestClient(create_default_app())
+    client = TestClient(
+        create_default_app(), base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000),
+        headers={"Authorization": f"Bearer {token}"},
+    )
     saved = client.post("/projects", json={"brief": "Conciliación", "defer_start": True})
     assert saved.status_code == 201
     project_id = saved.json()["id"]

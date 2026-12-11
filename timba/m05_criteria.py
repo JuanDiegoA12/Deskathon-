@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Iterable
+from hashlib import sha256
 from pathlib import Path
 from time import monotonic
 from typing import Annotated, Protocol
@@ -10,13 +11,15 @@ from uuid import UUID, uuid5
 from pydantic import Field, ValidationError, model_validator
 
 from timba.contracts import (
-    AgentRole, Contract, ErrorCode, JsonData, Stage, TestRequest, TestRunner, Text, ValidationResult,
+    AgentRole, Contract, ErrorCode, JsonData, RuntimeFailure, SecurityControlId, SecurityEvidence,
+    Stage, TestRequest, TestRunner, Text, ValidationResult,
     operation_id_for,
 )
 from timba.runtime.artifacts import ArtifactStore, safe_path
 from timba.runtime.core import Operations, failure, remaining
 from timba.runtime.process import ProcessResult
 from timba.specialized import AcceptanceCriterion, Blueprint, CriterionId, SoftwareFormat
+from timba.security import SecurityProfile, profile_for, report_for, security_approved
 from timba.storage import ProjectNotFound, SQLiteStore
 
 
@@ -30,10 +33,13 @@ class ProbeCase(Contract):
     stdout_json: JsonData | None = None
     stderr: str = ""
     exit_code: Annotated[int, Field(ge=0, le=124)] = 0
+    security_controls: tuple[SecurityControlId, ...] = ()
 
 
     @model_validator(mode="after")
     def one_stdout_expectation(self):
+        if "artifact_integrity" in self.security_controls:
+            raise ValueError("El núcleo verifica la integridad del artefacto.")
         if self.stdout and self.stdout_json is not None:
             raise ValueError("Usa texto exacto o un objeto JSON esperado para stdout.")
         return self
@@ -56,16 +62,21 @@ class Sandbox(Protocol):
 class CriterionTestRunner:
     def __init__(
         self, validator: TestRunner, store: ArtifactStore, sandbox: Sandbox,
-        project_store: SQLiteStore, probes: Iterable[CriterionProbe] = (),
+        project_store: SQLiteStore, probes: Iterable[CriterionProbe] = (), *, require_security: bool = False,
     ):
         self.validator = validator
         self.store = store
         self.sandbox = sandbox
         self.project_store = project_store
         self.operations = Operations()
+        self.require_security = require_security
+        self._security_by_format: dict[SoftwareFormat, set[SecurityControlId]] = {}
         self.legacy_probes: dict[tuple[SoftwareFormat, str, str], CriterionProbe] = {}
         self.authorized_probes: dict[SoftwareFormat, dict[str, CriterionProbe]] = {}
         for probe in probes:
+            self._security_by_format.setdefault(probe.format, set()).update(
+                control for case in probe.cases for control in case.security_controls
+            )
             if probe.criterion_id is None:
                 key = (probe.format, probe.description, probe.verification)
                 if key in self.legacy_probes:
@@ -88,6 +99,16 @@ class CriterionTestRunner:
             )
             for format, probes in self.authorized_probes.items()
         }
+
+    def security_by_format(self) -> dict[SoftwareFormat, tuple[SecurityControlId, ...]]:
+        return {format: tuple(sorted(ids)) for format, ids in self._security_by_format.items()}
+
+    def _profile(self, blueprint: Blueprint) -> SecurityProfile:
+        recorded = blueprint.security_profile
+        extra = self._security_by_format.get(blueprint.format, set()).union(
+            recorded.required_ids if recorded else (),
+        )
+        return profile_for(blueprint.format, public=False, extra=tuple(sorted(extra)))
 
     def test(self, request: TestRequest) -> ValidationResult:
         deadline = monotonic() + request.timeout_seconds
@@ -147,13 +168,60 @@ class CriterionTestRunner:
         return cases_by_criterion, missing
 
     def coverage_issues(self, blueprint: Blueprint) -> list[str]:
-        _, missing = self._select_cases(blueprint)
+        cases_by_criterion, missing = self._select_cases(blueprint)
+        if self.require_security:
+            missing.extend(self._missing_security(self._profile(blueprint), cases_by_criterion))
         return missing
+
+    @staticmethod
+    def _missing_security(profile: SecurityProfile, cases_by_criterion: dict[str, tuple[ProbeCase, ...]]) -> list[str]:
+        covered = {"artifact_integrity"}
+        covered.update(
+            control for cases in cases_by_criterion.values() for case in cases for control in case.security_controls
+        )
+        return [
+            f"{control}: falta una sonda de seguridad independiente autorizada."
+            for control in sorted(profile.required_ids - covered)
+        ]
+
+    def _seals(self, request: TestRequest, workspaces: list[Path], deadline: float) -> dict[str, str]:
+        from .m05_artifacts import artifact_zip
+
+        digests = {}
+        for ref, root in zip(request.artifact_refs, workspaces, strict=True):
+            self._check_cancelled(request.project_id)
+            remaining(deadline)
+            try:
+                content = artifact_zip(root)
+            except (OSError, RuntimeFailure, ValueError):
+                raise ValueError("El candidato no cumple la política de archivos.") from None
+            digests[ref] = sha256(content).hexdigest()
+        return digests
 
     def _test(self, request: TestRequest, blueprint: Blueprint, deadline: float) -> ValidationResult:
         cases_by_criterion, missing = self._select_cases(blueprint)
+        profile = self._profile(blueprint) if self.require_security else None
+        observations: dict[SecurityControlId, SecurityEvidence] = {}
+        seals = {}
+        workspaces = []
+        if profile:
+            missing.extend(self._missing_security(profile, cases_by_criterion))
         if missing:
-            return ValidationResult(passed=False, checks=missing)
+            return ValidationResult(
+                passed=False, checks=missing, security=report_for(profile, observations, {}) if profile else None,
+            )
+        if profile:
+            workspaces = [self.store.resolve(request.project_id, ref) for ref in request.artifact_refs]
+            try:
+                seals = self._seals(request, workspaces, deadline)
+            except (OSError, ValueError):
+                return ValidationResult(
+                    passed=False, repairable=True,
+                    checks=["El candidato no cumple las condiciones de integridad y descarga."],
+                    security=report_for(profile, {
+                        "artifact_integrity": _record_integrity(False),
+                    }, {}),
+                )
 
         # Keep the delegate request stable on retry and leave time for the criterion cases.
         base_timeout = request.timeout_seconds / 2
@@ -167,24 +235,54 @@ class CriterionTestRunner:
         self._check_cancelled(request.project_id)
         remaining(deadline)
         if not base.passed:
+            if profile:
+                return base.model_copy(update={"security": report_for(profile, observations, {})})
             return base
 
-        workspaces = [self.store.resolve(request.project_id, ref) for ref in request.artifact_refs]
+        if not profile:
+            workspaces = [self.store.resolve(request.project_id, ref) for ref in request.artifact_refs]
         checks = []
         problems = []
         for criterion_id, cases in cases_by_criterion.items():
             passed = []
             for case in cases:
-                if all(self._matches(root, case, deadline, request.project_id) for root in workspaces):
+                matched = all(self._matches(root, case, deadline, request.project_id) for root in workspaces)
+                if matched:
                     passed.append(case.name)
                 else:
                     problems.append(f"{criterion_id}: el caso {case.name} no produjo el resultado esperado.")
+                if profile:
+                    for control in case.security_controls:
+                        previous = observations.get(control)
+                        if previous is None or previous.result == "passed" and not matched:
+                            observations[control] = SecurityEvidence(
+                                control_id=control, applicable=True, severity="high",
+                                result="passed" if matched else "failed",
+                                evidence=(f"Sonda autorizada del criterio {criterion_id}: {case.name}."),
+                                limitation="La observación cubre el caso y la versión evaluados.",
+                            )
             if len(passed) == len(cases):
                 names = ", ".join(passed)
                 checks.append(f"{criterion_id}: casos aprobados en el sandbox ({names}).")
+        report = None
+        if profile:
+            try:
+                unchanged = self._seals(request, workspaces, deadline) == seals
+            except (OSError, ValueError):
+                unchanged = False
+            observations["artifact_integrity"] = _record_integrity(unchanged)
+            report = report_for(profile, observations, seals if unchanged else {})
+            if not unchanged:
+                return ValidationResult(
+                    passed=False, checks=["El candidato cambió durante la validación."], security=report,
+                )
+            if not problems and not security_approved(profile, report, request.artifact_refs):
+                return ValidationResult(
+                    passed=False, checks=["Falta evidencia independiente obligatoria de seguridad."], security=report,
+                )
         if problems:
-            return ValidationResult(passed=False, repairable=True, checks=problems)
-        return ValidationResult(passed=True, checks=checks)
+            return ValidationResult(passed=False, repairable=True, checks=problems, security=report)
+        return ValidationResult(passed=True, checks=checks, security=report)
 
     def _matches(self, workspace: Path, case: ProbeCase, deadline: float, project_id: UUID) -> bool:
         self._check_cancelled(project_id)
@@ -207,6 +305,15 @@ class CriterionTestRunner:
             )
         except (ValueError, RecursionError):
             return False
+
+
+def _record_integrity(verified: bool) -> SecurityEvidence:
+    return SecurityEvidence(
+        control_id="artifact_integrity", applicable=True, severity="high",
+        result="passed" if verified else "failed",
+        evidence=("Validador técnico aprobado y huella ZIP estable." if verified else "El control de descarga falló."),
+        limitation="La huella cubre los bytes exportados. El operador debe impedir escrituras concurrentes en el almacén.",
+    )
 
 
 def _unique_object(pairs):

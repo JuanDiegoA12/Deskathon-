@@ -16,10 +16,12 @@ python -m pytest -q
 ## Interfaz y API local
 
 ```bash
-TIMBA_DB=timba.sqlite3 python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
+read -rsp 'Token local de Timba: ' TIMBA_API_TOKEN
+export TIMBA_API_TOKEN
+TIMBA_DB=timba.sqlite3 python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1 --no-proxy-headers --limit-concurrency 16
 ```
 
-Abre `http://127.0.0.1:8000/`. Guarda la solicitud, revisa los recursos y permisos, e inicia la ejecución cuando haya un runtime disponible. La biblioteca conserva proyectos y entregas validadas. Reutilizar una solicitud crea otro proyecto sin copiar sus permisos.
+Configura un token aleatorio de 32–128 caracteres URL-safe, por ejemplo generado con `secrets.token_urlsafe(32)` en un entorno privado. Abre `http://127.0.0.1:8000/` e introdúcelo cuando la interfaz lo solicite. Guarda la solicitud, revisa los recursos y permisos, e inicia la ejecución cuando haya un runtime disponible. La biblioteca conserva proyectos y entregas validadas. Reutilizar una solicitud crea otro proyecto sin copiar sus permisos.
 
 | Método y ruta | Operación |
 | --- | --- |
@@ -99,15 +101,16 @@ Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el reco
 
 ## Arranque del runtime local
 
-### Entrega a Juan · M09
+### Entrega a Juan · M10
 
-Usa la revisión publicada de `feature/matu-core` que incluya M09 y registra su SHA con `git rev-parse HEAD`. Juan es responsable de toda la infraestructura de ejecución y su operación. El núcleo conserva los cuatro puertos públicos de [CONTRACTS.md](CONTRACTS.md#integración-local-m05). La composición de confianza mantiene la firma de `TrustedDeployment` y acepta sondas vinculadas por ID estable. Antes de habilitar la demo, revisa [el catálogo y las observaciones ATS](docs/aceptacion-ats.md) y carga `ats_probes()` desde el checkout en el módulo de despliegue. Los valores esperados residen en el entorno de validación de Juan.
+Usa la revisión publicada de `feature/matu-core` que incluya M10 y registra su SHA con `git rev-parse HEAD`. Juan es responsable de toda la infraestructura de ejecución y su operación. El núcleo conserva los cuatro puertos públicos de [CONTRACTS.md](CONTRACTS.md#integración-local-m05). La composición de confianza mantiene la firma de `TrustedDeployment` y acepta sondas vinculadas por ID estable. Antes de habilitar la demo, revisa [el catálogo y las observaciones ATS](docs/aceptacion-ats.md) y carga `ats_probes()` desde el checkout en el módulo de despliegue. Los valores esperados residen en el entorno de validación de Juan.
 
 **Configuración.** Activa el entorno Python del proyecto y configura el proceso desde raíz del repositorio. Usa el perfil local y el presupuesto de USD 0.
 
 | Variable | Valor o requisito |
 | --- | --- |
 | `TIMBA_RUNTIME_FACTORY` | `timba.m05_runtime:create_runtime`. |
+| `TIMBA_API_TOKEN` | Secreto URL-safe obligatorio para la API local. |
 | `TIMBA_DB` | Archivo SQLite privado sobre un volumen local. Usa una base dedicada para la demo. |
 | `TIMBA_M05_RUNTIME_ID` | Identificador de esta configuración. Usa uno nuevo si cambian las sondas o la ubicación de artefactos. |
 | `TIMBA_M05_ARTIFACT_ROOT` | Directorio privado, exclusivo y existente. |
@@ -129,17 +132,17 @@ docker --context "${TIMBA_DOCKER_CONTEXT:-rootless}" image inspect "$TIMBA_M05_D
 curl -fsS --max-time 5 "${OLLAMA_BASE_URL:-http://127.0.0.1:11434}/api/tags"
 curl -fsS --max-time 5 --data-urlencode 'q=SearXNG' --data-urlencode 'format=json' "$TIMBA_M05_SEARCH_ENDPOINT"
 TIMBA_TEST_OLLAMA=1 TIMBA_TEST_DOCKER_IMAGE="$TIMBA_M05_DOCKER_IMAGE"   python -m pytest -q tests/test_juan_runtime_integration.py
-TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime   python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
+TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime   python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1 --no-proxy-headers --limit-concurrency 16
 ```
 
-Desde otra terminal consulta `curl -fsS http://127.0.0.1:8000/runtime`. Comprueba `available` y `downloads`. Si falta un requisito, la API devuelve un código `reason` y una acción. Corrige la causa y reinicia Timba. La disponibilidad se comprueba al cargar la fábrica. La capacidad efectiva de OpenCode debe verificarse durante la primera ejecución aislada autorizada.
+Desde la interfaz autenticada consulta la disponibilidad. Para consultar `/runtime` por API, envía el Bearer según la [guía de seguridad](docs/SECURITY.md). Comprueba `available` y `downloads`. Si falta un requisito, la API devuelve un código `reason` y una acción. Corrige la causa y reinicia Timba. La disponibilidad se comprueba al cargar la fábrica. La capacidad efectiva de OpenCode debe verificarse durante la primera ejecución aislada autorizada.
 
 #### Checklist de primera ejecución
 
 - [ ] Desde el checkout, carga `ats_probes()` en `TrustedDeployment`. Confirma OpenCode aislado, comprobación vigente de precio cero, Ollama local y SearXNG con búsqueda JSON.
 - [ ] Ejecuta los smoke tests de Ollama y Docker rootless. Comprueba además `python -I -m pytest --version` dentro del sandbox de validación usando la imagen aprobada. La disponibilidad de `/runtime` solo acredita las comprobaciones de arranque.
 - [ ] En la interfaz, pega la solicitud del [guion ATS](docs/DEMO.md#solicitud-para-pegar), guarda el UUID, selecciona temas públicos y deja los recursos sin seleccionar para el ejecutor externo. Confirma que el insumo es público y autoriza OpenCode para ese proyecto.
-- [ ] Verifica el diseño `cli`, el criterio `ATS_RECONCILIACION` y los dos casos del [oráculo sintético](docs/aceptacion-ats.md). Los demás formatos necesitan sus propias sondas y observaciones de confianza. Ante una interrupción con el proyecto activo, reanuda con la reserva y el runtime originales. Si queda en estado terminal, revisa el motivo y reutiliza el texto en otro borrador cuando corresponda.
+- [ ] Verifica el diseño `cli`, el criterio `ATS_RECONCILIACION` y los dos casos válidos y el rechazo de entrada inválida del [oráculo sintético](docs/aceptacion-ats.md). Los demás formatos necesitan sus propias sondas y observaciones de confianza. Ante una interrupción con el proyecto activo, reanuda con la reserva y el runtime originales. Si queda en estado terminal, revisa el motivo y reutiliza el texto en otro borrador cuando corresponda.
 - [ ] Si el proyecto completa, descarga el ZIP desde la interfaz. Revisa el README indicado en `timba.json` y comprueba su ejemplo en un entorno aislado autorizado. Conserva SHA de Git y del ZIP, ID de imagen, UUID, estado, diseño, eventos y resultados de las sondas.
 
 ## Skills de Codex

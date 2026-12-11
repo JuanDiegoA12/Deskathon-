@@ -1,4 +1,5 @@
 from dataclasses import replace
+from hashlib import sha256
 from uuid import UUID
 
 import pytest
@@ -7,20 +8,30 @@ from fastapi.testclient import TestClient
 
 from tests.test_specialized import Build, Checks, Model, Search, analysis, blueprint
 from timba.api import create_app
-from timba.contracts import Stage, ValidationResult
+from timba.contracts import SecurityEvidence, Stage, ValidationResult
 from timba.environment import AuthorizedResource
 from timba.orchestrator import Orchestrator
+from timba.security import profile_for, report_for
 from timba.web_runtime import ArtifactDownload, RuntimeBindings
 from timba.storage import ProjectConflict, SQLiteStore
 
 
-def runtime(*, external=False, resources=(), resolver=None, model=None):
+def runtime(*, external=False, resources=(), resolver=None, model=None, delivered_bytes=b""):
+    profile = profile_for("script", public=external)
+    observations = {
+        key: SecurityEvidence(
+            control_id=key, applicable=True, severity="high", result="passed",
+            evidence="Observación sintética de la prueba.", limitation="Doble del runtime.",
+        )
+        for key in profile.required_ids
+    }
+    security = report_for(profile, observations, {"artifact:version-1": sha256(delivered_bytes).hexdigest()})
     return RuntimeBindings(
         model=model or Model(
             analysis(), {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}, blueprint(),
         ),
         search=Search(), build=Build(),
-        test=Checks(ValidationResult(passed=True, checks=["AC01: comprobado"])),
+        test=Checks(ValidationResult(passed=True, checks=["AC01: comprobado"], security=security)),
         model_is_local=not external, runners_are_local=True, runtime_id="external-test" if external else "local",
         resources=resources, public_search_topics=("conciliación",),
         artifact_resolver=resolver,
@@ -89,13 +100,14 @@ def test_runtime_rejects_out_of_scope_resources_and_sensitive_external_input(tmp
 
 def test_delivery_exposes_only_validated_refs_and_forces_attachment(tmp_path):
     calls = []
+    content = b"<script>document.title='generated'</script>"
 
     def resolve(project_id, ref):
         calls.append((project_id, ref))
-        return ArtifactDownload(filename="example.html", content=b"<script>document.title='generated'</script>")
+        return ArtifactDownload(filename="example.html", content=content)
 
     store = SQLiteStore(tmp_path / "delivery.sqlite3")
-    client = TestClient(create_app(store, runtime=runtime(resolver=resolve)))
+    client = TestClient(create_app(store, runtime=runtime(resolver=resolve, delivered_bytes=content)))
     project_id, url = project(client)
     assert client.get(f"{url}/artifacts/0").status_code == 409
     assert calls == []
@@ -223,6 +235,6 @@ def test_external_model_cannot_send_detectable_credentials_back_to_runtime(tmp_p
     _, url = project(client)
     assert start(client, url, authorize_external_model=True, public_input_confirmed=True).status_code == 202
     state = client.get(url).json()
-    assert state["stage"] == "failed" and state["error"]["code"] == "invalid_input"
-    assert len(model.requests) == 2
+    assert state["stage"] == "failed" and state["error"]["code"] == "invalid_output"
+    assert len(model.requests) == 1
     assert not bindings.build.requests

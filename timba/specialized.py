@@ -11,19 +11,20 @@ from typing import Annotated, Literal, TypeVar
 from urllib.parse import urlsplit
 from uuid import UUID, uuid5
 
-from pydantic import AwareDatetime, Field, StringConstraints, ValidationError, model_validator
+from pydantic import AwareDatetime, Field, StrictBool, StringConstraints, ValidationError, model_validator
 
 from . import prompts
 from .agents import AgentSet, CancellationCheck
 from .contracts import (
     AgentResult, AgentRole, AgentTask, BuildRequest, BuildResponse, BuildRunner,
     Contract, ErrorCode, Failure, JsonData, ModelProvider, ModelRequest, ModelResponse,
-    RuntimeFailure, SearchProvider, SearchRequest, SearchResponse, Stage,
+    RuntimeFailure, SearchProvider, SearchRequest, SearchResponse, SecurityControlId, Stage,
     TestRequest, TestRunner, Text, Timeout, ValidationResult,
 )
 
 from .environment import EnvironmentExplorer
 from .public_research import PublicSourceReader
+from .security import CREDENTIALS, SecurityProfile, profile_for, security_approved
 
 MAX_MODEL_BYTES = 32_768
 T = TypeVar("T", bound=Contract)
@@ -42,6 +43,7 @@ class PrivacyPolicy(Contract):
     runners_are_local: bool = False
     external_runner_projects: frozenset[UUID] = frozenset()
     public_search_topics: Annotated[tuple[Topic, ...], Field(max_length=20)] = ()
+    public_input_confirmed: StrictBool = False
 
 
 class Analysis(Contract):
@@ -50,6 +52,8 @@ class Analysis(Contract):
     constraints: Annotated[list[Text], Field(max_length=30)] = Field(default_factory=list)
     missing_indispensable: Annotated[list[Text], Field(max_length=10)] = Field(default_factory=list)
     assumptions: Annotated[list[Text], Field(max_length=20)] = Field(default_factory=list)
+    financial_data: StrictBool = False
+    csv_export: StrictBool = False
 
     @model_validator(mode="after")
     def actionable_requirements(self):
@@ -133,7 +137,7 @@ class AcceptanceCriterion(Contract):
 AcceptanceCatalog = Mapping[SoftwareFormat, tuple[AcceptanceCriterion, ...]]
 
 
-class Blueprint(Contract):
+class BlueprintDraft(Contract):
     format: SoftwareFormat
     approach: Approach
     summary: Text
@@ -150,6 +154,10 @@ class Blueprint(Contract):
         if self.format in {SoftwareFormat.ERP_MODULE, SoftwareFormat.INTEGRATION} and not self.target_system:
             raise ValueError("ERP modules and integrations require an authorized target system")
         return self
+
+
+class Blueprint(BlueprintDraft):
+    security_profile: SecurityProfile | None = None
 
 
 def _fail(code: ErrorCode, message: str) -> RuntimeFailure:
@@ -194,6 +202,8 @@ def _structured(
     )
     if len(prompt.encode("utf-8")) > MAX_MODEL_BYTES:
         raise _fail(ErrorCode.INVALID_INPUT, "La entrada para el modelo supera el límite permitido.")
+    if CREDENTIALS.search(prompt):
+        raise _fail(ErrorCode.INVALID_INPUT, "La entrada para el modelo contiene posibles credenciales.")
     request = ModelRequest(
         operation_id=uuid5(task.operation_id, "structured-output"), prompt=prompt,
         timeout_seconds=timeout_seconds,
@@ -203,9 +213,12 @@ def _structured(
     if len(response.text.encode("utf-8")) > MAX_MODEL_BYTES:
         raise _fail(ErrorCode.INVALID_OUTPUT, "La respuesta del modelo supera el límite permitido.")
     try:
-        return schema.model_validate_json(response.text)
+        parsed = schema.model_validate_json(response.text)
     except ValidationError as exc:
         raise _fail(ErrorCode.INVALID_OUTPUT, "El modelo no devolvió el JSON estructurado esperado.") from exc
+    if CREDENTIALS.search(json.dumps(parsed.model_dump(mode="json"), ensure_ascii=False)):
+        raise _fail(ErrorCode.INVALID_OUTPUT, "La respuesta del modelo contiene posibles credenciales.")
+    return parsed
 
 
 def _prior(task: AgentTask, role: AgentRole) -> JsonData:
@@ -371,12 +384,16 @@ class Architect:
     def __init__(
         self, model: ModelProvider, privacy: PrivacyPolicy, environment: EnvironmentExplorer | None,
         *, timeout_seconds: Timeout = 60, acceptance_catalog: AcceptanceCatalog | None = None,
+        require_security: bool = False,
+        security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] | None = None,
     ):
         self.model = model
         self.privacy = privacy
         self.timeout_seconds = timeout_seconds
         self.environment = environment
         self.acceptance_catalog = acceptance_catalog or {}
+        self.require_security = require_security
+        self.security_by_format = security_by_format or {}
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         _check_cancelled(is_cancelled)
@@ -414,7 +431,7 @@ class Architect:
         blueprint = _structured(
             self.model, self.privacy, task, prompts.ARCHITECT,
             context,
-            Blueprint, is_cancelled,
+            BlueprintDraft, is_cancelled,
             timeout_seconds=self.timeout_seconds,
         )
         if any(ref > len(summary["sources"]) for ref in blueprint.evidence_refs):
@@ -424,8 +441,22 @@ class Architect:
         # The operator owns the meaning of an authorized ID. Model text cannot relabel a test.
         authorized = {item.id.casefold(): item for item in self.acceptance_catalog.get(blueprint.format, ())}
         chosen = [authorized.get(item.id.casefold(), item) for item in blueprint.acceptance_criteria]
-        blueprint = blueprint.model_copy(update={"acceptance_criteria": chosen})
-        return _result(task, outputs=blueprint.model_dump(mode="json"))
+        profile = None
+        if self.require_security:
+            required = list(self.security_by_format.get(blueprint.format, ()))
+            if analysis.get("financial_data") is True:
+                required.append("financial_integrity")
+            if analysis.get("csv_export") is True:
+                required.append("csv_formula")
+            profile = profile_for(
+                blueprint.format, public=self.privacy.public_input_confirmed,
+                target_system=blueprint.target_system, resources=len(environment["resources"]),
+                extra=tuple(required),
+            )
+        outputs = blueprint.model_copy(update={"acceptance_criteria": chosen}).model_dump(mode="json")
+        if profile is not None:
+            outputs["security_profile"] = profile.model_dump(mode="json")
+        return _result(task, outputs=outputs)
 
 
 class Developer:
@@ -440,7 +471,9 @@ class Developer:
         _require_runtime_access(self.privacy, task.project_id)
         blueprint = Blueprint.model_validate(_prior(task, AgentRole.ARCHITECT))
         specification: JsonData = {
-            "blueprint": blueprint.model_dump(mode="json"),
+            "blueprint": blueprint.model_dump(
+                mode="json", exclude={"security_profile"} if blueprint.security_profile is None else None,
+            ),
             "instructions": prompts.DEVELOPER,
             "verification_instructions": prompts.VERIFIER,
         }
@@ -449,6 +482,8 @@ class Developer:
             validation = ValidationResult.model_validate(task.inputs["results"]["validator"]["validation"])
             specification["repair"] = {"attempt": task.attempt, "checks": validation.checks}
             candidates = task.inputs["artifact_refs"]
+        if CREDENTIALS.search(json.dumps([specification, candidates], ensure_ascii=False)):
+            raise _fail(ErrorCode.INVALID_INPUT, "La solicitud de construcción contiene posibles credenciales.")
         request = BuildRequest(
             operation_id=task.operation_id, project_id=task.project_id,
             specification=specification, previous_artifacts=candidates,
@@ -471,9 +506,10 @@ class _DeveloperRepair:
 class Verifier:
     role = AgentRole.VALIDATOR
 
-    def __init__(self, runner: TestRunner, privacy: PrivacyPolicy):
+    def __init__(self, runner: TestRunner, privacy: PrivacyPolicy, *, require_security: bool = False):
         self.runner = runner
         self.privacy = privacy
+        self.require_security = require_security
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         _check_cancelled(is_cancelled)
@@ -488,6 +524,18 @@ class Verifier:
             raise _fail(ErrorCode.INVALID_OUTPUT, "El runtime cambió las referencias durante la validación.")
         if validation.passed:
             blueprint = Blueprint.model_validate(_prior(task, AgentRole.ARCHITECT))
+            if self.require_security:
+                recorded = blueprint.security_profile
+                profile = profile_for(
+                    blueprint.format, public=self.privacy.public_input_confirmed,
+                    extra=tuple(recorded.required_ids) if recorded else (),
+                )
+                if not security_approved(profile, validation.security, list(candidates)):
+                    return _result(task, validation=ValidationResult(
+                        passed=False,
+                        checks=["Falta evidencia independiente obligatoria de seguridad para este candidato."],
+                        security=validation.security,
+                    ))
             reported = {re.split(r"[:\s]", line, maxsplit=1)[0].casefold() for line in validation.checks}
             if not {criterion.id.casefold() for criterion in blueprint.acceptance_criteria} <= reported:
                 raise _fail(ErrorCode.INVALID_OUTPUT, "La aprobación no identifica todos los criterios del blueprint.")
@@ -503,6 +551,8 @@ def create_specialized_agents(
     source_reader: PublicSourceReader | None = None,
     inference_timeouts: InferenceTimeouts | None = None,
     acceptance_catalog: AcceptanceCatalog | None = None,
+    require_security: bool = False,
+    security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] | None = None,
 ) -> AgentSet:
     policy = privacy if privacy is not None else PrivacyPolicy()
     timeouts = inference_timeouts if inference_timeouts is not None else InferenceTimeouts()
@@ -512,8 +562,9 @@ def create_specialized_agents(
         researcher=Researcher(model, search, policy, source_reader, timeout_seconds=timeouts.researcher),
         architect=Architect(
             model, policy, environment, timeout_seconds=timeouts.architect, acceptance_catalog=acceptance_catalog,
+            require_security=require_security, security_by_format=security_by_format,
         ),
         builder=developer,
         repairer=_DeveloperRepair(developer),
-        validator=Verifier(test, policy),
+        validator=Verifier(test, policy, require_security=require_security),
     )

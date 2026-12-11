@@ -1,18 +1,24 @@
 """HTTP entry point and public project representations."""
 
 import re
+from hashlib import sha256
+from ipaddress import ip_address
 from os import environ
 from pathlib import Path
+from secrets import compare_digest
 from typing import Annotated, Literal, TypeVar
 from uuid import UUID
 
+from anyio import fail_after
 from fastapi import BackgroundTasks, FastAPI, HTTPException, Path as HTTPPath, Query, Request, Response, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from starlette.middleware.trustedhost import TrustedHostMiddleware
-from pydantic import AwareDatetime, ConfigDict, Field, ValidationError
+from pydantic import AwareDatetime, ConfigDict, Field, ValidationError, model_serializer
+from starlette.datastructures import Headers, MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .contracts import AgentRole, Contract, Failure, ProjectEvent, ProjectState, RepairCount, Stage, Text
+from .contracts import AgentRole, Contract, Failure, ProjectEvent, ProjectState, RepairCount, SecurityReport, Stage, Text
 from .orchestrator import Orchestrator, ProjectBusy
 from .web_runtime import (
     ArtifactDownload, ExecutionDenied, ExecutionOptions, RuntimeAvailabilityError, RuntimeBindings, load_runtime,
@@ -21,12 +27,129 @@ from .specialized import AcceptanceCriterion, Analysis, Approach, Blueprint, Evi
 from .storage import ProjectConflict, ProjectNotFound, SQLiteStore
 
 WEB_ROOT = Path(__file__).with_name("web")
+MAX_REQUEST_BYTES = 64 * 1024
+REQUEST_BODY_TIMEOUT = 10
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
 SAFE_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+API_TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+LOCAL_HOST = re.compile(r"(127\.0\.0\.1|localhost|\[::1\]|testserver)(?::([0-9]{1,5}))?", re.ASCII)
+JSON_MEDIA_TYPE = re.compile(r"application/(?:json|[a-z0-9!#$&^_.+-]+\+json)", re.ASCII)
+PUBLIC_WEB_PATHS = frozenset(("/", "/assets/app.css", "/assets/app.js"))
 CSP = (
     "default-src 'self'; object-src 'none'; base-uri 'none'; "
     "frame-ancestors 'none'; form-action 'self'"
 )
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": CSP,
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
+
+
+def _is_loopback_peer(scope: Scope) -> bool:
+    client = scope.get("client")
+    if not client:
+        return False
+    try:
+        return ip_address(client[0]).is_loopback
+    except ValueError:
+        return False
+
+
+class LocalHTTPBoundary:
+    def __init__(self, app: ASGIApp, *, api_token: str | None):
+        self.app = app
+        self.token = api_token.encode("ascii") if api_token is not None else None
+
+    def _check_context(self, scope: Scope, headers: Headers) -> None:
+        hosts = headers.getlist("host")
+        host = hosts[0].lower() if len(hosts) == 1 else ""
+        match = LOCAL_HOST.fullmatch(host)
+        if not match or (match[2] and not 1 <= int(match[2]) <= 65535):
+            raise HTTPException(400, "Host inválido para el servicio local.")
+        if self.token is not None and (match[1] == "testserver" or not _is_loopback_peer(scope)):
+            raise HTTPException(403, "Acceso limitado al equipo local.")
+        origins = headers.getlist("origin")
+        sites = headers.getlist("sec-fetch-site")
+        if (origins and origins != [f"{scope['scheme']}://{host}"]) or (
+            sites and sites not in (["same-origin"], ["none"])
+        ):
+            raise HTTPException(403, "Origen no autorizado.")
+
+        public_web = scope["method"] in {"GET", "HEAD"} and scope["path"] in PUBLIC_WEB_PATHS
+        if self.token is not None and not public_web:
+            credentials = headers.getlist("authorization")
+            scheme, _, value = credentials[0].partition(" ") if len(credentials) == 1 else ("", "", "")
+            if scheme.lower() != "bearer" or not compare_digest(value.encode("latin-1"), self.token):
+                raise HTTPException(401, "Introduce un token local válido.", headers={"WWW-Authenticate": "Bearer"})
+
+    @staticmethod
+    async def _read_body(headers: Headers, receive: Receive) -> bytes | None:
+        lengths = headers.getlist("content-length")
+        if lengths:
+            if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+                raise HTTPException(400, "Longitud de solicitud inválida.")
+            declared_length = lengths[0].lstrip("0") or "0"
+            if len(declared_length) > len(str(MAX_REQUEST_BYTES)) or int(declared_length) > MAX_REQUEST_BYTES:
+                raise HTTPException(413, "La solicitud supera el límite de 64 KiB.")
+
+        content_types = headers.getlist("content-type")
+        json_media_type = len(content_types) == 1 and JSON_MEDIA_TYPE.fullmatch(
+            content_types[0].partition(";")[0].strip().lower(),
+        )
+        body = bytearray()
+        try:
+            with fail_after(REQUEST_BODY_TIMEOUT):
+                while True:
+                    message = await receive()
+                    if message["type"] == "http.disconnect":
+                        return None
+                    chunk = message.get("body", b"")
+                    if len(body) + len(chunk) > MAX_REQUEST_BYTES:
+                        raise HTTPException(413, "La solicitud supera el límite de 64 KiB.")
+                    if chunk and not json_media_type:
+                        raise HTTPException(415, "El cuerpo de la solicitud debe ser JSON.")
+                    body.extend(chunk)
+                    if not message.get("more_body", False):
+                        return bytes(body)
+        except TimeoutError:
+            raise HTTPException(408, "No se recibió a tiempo la solicitud completa.") from None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_security_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                response_headers = MutableHeaders(scope=message)
+                for name, value in SECURITY_HEADERS.items():
+                    response_headers.setdefault(name, value)
+            await send(message)
+
+        headers = Headers(scope=scope)
+        try:
+            self._check_context(scope, headers)
+            body = await self._read_body(headers, receive)
+        except HTTPException as exc:
+            response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
+            await response(scope, receive, send_with_security_headers)
+            return
+        if body is None:
+            return
+
+        async def replay_body() -> Message:
+            nonlocal body
+            if body is None:
+                return await receive()
+            message = {"type": "http.request", "body": body}
+            body = None
+            return message
+
+        await self.app(scope, replay_body, send_with_security_headers)
 
 
 class ProjectBrief(Contract):
@@ -76,7 +199,18 @@ class DeliveryArtifact(Contract):
     download_url: str | None = None
 
 
-class Delivery(Contract):
+class SecurityProjection(Contract):
+    security: SecurityReport | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_security(self, serialize):
+        data = serialize(self)
+        if self.security is None:
+            data.pop("security", None)
+        return data
+
+
+class Delivery(SecurityProjection):
     project_id: UUID
     criteria: list[AcceptanceCriterion] = Field(default_factory=list)
     checks: list[Text] = Field(default_factory=list)
@@ -102,7 +236,7 @@ class DesignFindings(Contract):
     deliverables: list[Text]
 
 
-class ProjectFindings(Contract):
+class ProjectFindings(SecurityProjection):
     missing_information: list[Text]
     research: ResearchFindings | None
     design: DesignFindings | None
@@ -148,10 +282,14 @@ def _run_in_background(orchestrator: Orchestrator, project_id: UUID) -> None:
 def create_app(
     store: SQLiteStore, *, orchestrator: Orchestrator | None = None,
     runtime: RuntimeBindings | None = None, runtime_error: RuntimeAvailabilityError | None = None,
+    api_token: str | None = None,
 ) -> FastAPI:
     if orchestrator is not None and runtime is not None:
         raise ValueError("Configura una sola composición del runtime.")
+    if api_token is not None and not API_TOKEN.fullmatch(api_token):
+        raise ValueError("TIMBA_API_TOKEN debe contener entre 32 y 128 caracteres en formato base64url.")
     app = FastAPI(title="Timba")
+    app.add_middleware(LocalHTTPBoundary, api_token=api_token)
     app.mount("/assets", StaticFiles(directory=WEB_ROOT, check_dir=False), name="assets")
     unavailable = runtime_error or RuntimeAvailabilityError("runtime_unconfigured")
 
@@ -168,10 +306,7 @@ def create_app(
 
     @app.get("/", include_in_schema=False)
     def workspace() -> FileResponse:
-        return FileResponse(
-            WEB_ROOT / "index.html",
-            headers={"Content-Security-Policy": CSP, "X-Content-Type-Options": "nosniff"},
-        )
+        return FileResponse(WEB_ROOT / "index.html")
 
     @app.get("/runtime")
     def inspect_runtime(project_id: UUID | None = None) -> RuntimeStatus:
@@ -207,6 +342,16 @@ def create_app(
     @app.exception_handler(ExecutionDenied)
     async def execution_denied(_request: Request, exc: ExecutionDenied) -> JSONResponse:
         return JSONResponse(status_code=422, content={"detail": str(exc)})
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, _exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(status_code=422, content={"detail": "Revisa los datos de la solicitud."})
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(_request: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=500, content={"detail": "Timba no pudo completar la solicitud."}, headers=SECURITY_HEADERS,
+        )
 
     @app.get("/projects")
     def list_projects(limit: Annotated[int, Query(ge=1, le=100)] = 100) -> list[ProjectStatus]:
@@ -255,6 +400,7 @@ def create_app(
         report = _recorded_output(project, AgentRole.RESEARCHER, ResearchReport)
         design = _recorded_output(project, AgentRole.ARCHITECT, Blueprint)
         verifier = project.results.get(AgentRole.VALIDATOR)
+        validation = verifier.validation if verifier else None
         return ProjectFindings(
             missing_information=analysis.missing_indispensable if analysis else [],
             research=ResearchFindings(
@@ -269,9 +415,9 @@ def create_app(
                 summary=design.summary, deliverables=design.deliverables,
             ) if design else None,
             validation_checks=(
-                verifier.validation.checks
-                if project.stage is Stage.FAILED and verifier and verifier.validation else []
+                validation.checks if project.stage is Stage.FAILED and validation else []
             ),
+            security=SecurityReport(controls=validation.security.controls) if validation and validation.security else None,
         )
 
     @app.get("/projects/{project_id}/result")
@@ -289,6 +435,7 @@ def create_app(
             project_id=project.id,
             criteria=design.acceptance_criteria if design else [],
             checks=verifier.validation.checks if verifier and verifier.validation else [],
+            security=verifier.validation.security if verifier and verifier.validation else None,
             artifacts=[
                 DeliveryArtifact(
                     ref=ref, download_url=f"/projects/{project.id}/artifacts/{index}" if downloads else None,
@@ -299,14 +446,16 @@ def create_app(
 
     @app.get("/projects/{project_id}/artifacts/{index}", response_class=Response)
     def download_artifact(project_id: UUID, index: Annotated[int, HTTPPath(ge=0)]) -> Response:
-        approved = get_project_result(store.get(project_id))
+        project = store.get(project_id)
+        approved = get_project_result(project)
         if index >= len(approved.artifact_refs):
             raise HTTPException(status_code=404, detail="Artefacto aprobado no encontrado.")
+        reference = approved.artifact_refs[index]
         resolve = approved_resolver(project_id)
         if resolve is None:
             raise HTTPException(status_code=503, detail="El runtime autorizado no proporciona esta descarga.")
         try:
-            artifact = resolve(project_id, approved.artifact_refs[index])
+            artifact = resolve(project_id, reference)
         except (OSError, ValueError):
             raise HTTPException(status_code=502, detail="El runtime no pudo resolver el artefacto.") from None
         if artifact is None:
@@ -317,6 +466,11 @@ def create_app(
             or not isinstance(artifact.content, bytes) or len(artifact.content) > MAX_ARTIFACT_BYTES
         ):
             raise HTTPException(status_code=502, detail="El runtime devolvió un artefacto que no puede descargarse.")
+        validation = project.results[AgentRole.VALIDATOR].validation
+        if validation and validation.security:
+            expected = validation.security.artifact_digests.get(reference)
+            if expected != sha256(artifact.content).hexdigest():
+                raise HTTPException(status_code=502, detail="El archivo no coincide con la entrega validada.")
         return Response(
             artifact.content, media_type="application/octet-stream",
             headers={
@@ -334,6 +488,9 @@ def create_app(
 
 
 def create_default_app() -> FastAPI:
+    token = environ.get("TIMBA_API_TOKEN", "")
+    if not API_TOKEN.fullmatch(token):
+        raise ValueError("TIMBA_API_TOKEN debe contener entre 32 y 128 caracteres en formato base64url.")
     store = SQLiteStore(default_database_path())
     reference = environ.get("TIMBA_RUNTIME_FACTORY")
     runtime = None
@@ -345,6 +502,4 @@ def create_default_app() -> FastAPI:
             runtime_error = error
         except Exception:
             runtime_error = RuntimeAvailabilityError("runtime_load_failed")
-    app = create_app(store, runtime=runtime, runtime_error=runtime_error)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
-    return app
+    return create_app(store, runtime=runtime, runtime_error=runtime_error, api_token=token)

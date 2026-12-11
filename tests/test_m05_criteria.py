@@ -35,7 +35,8 @@ class SandboxDouble:
         if self.fail_next_probe:
             self.fail_next_probe = False
             raise failure(ErrorCode.UNAVAILABLE, "El sandbox no está disponible.")
-        return ProcessResult(0, self.outputs[tuple(args[5:])], "")
+        output = self.outputs[tuple(args[5:])]
+        return output if isinstance(output, ProcessResult) else ProcessResult(0, output, "")
 
 
 @pytest.fixture
@@ -82,8 +83,11 @@ def runtime(tmp_path, request):
         ProbeCase(name="suma con negativo", entrypoint="app.py", args=("-2", "5"), stdout="3\n"),
     ))
 
-    def runner(probes):
-        return CriterionTestRunner(Validator(store, sandbox), store, sandbox, SQLiteStore(database), probes=probes)
+    def runner(probes, *, require_security=False):
+        return CriterionTestRunner(
+            Validator(store, sandbox), store, sandbox, SQLiteStore(database), probes=probes,
+            require_security=require_security,
+        )
 
     return runner, probe, request, sandbox, workspace
 
@@ -221,6 +225,16 @@ def test_model_cannot_select_a_format_without_authorized_cases(runtime):
     assert not sandbox.commands
 
 
+def test_security_gate_rejects_missing_independent_coverage(runtime):
+    runner, probe, request, sandbox, _ = runtime
+
+    result = runner((probe,), require_security=True).test(request)
+
+    assert not result.passed and not result.repairable
+    assert next(row.result for row in result.security.controls if row.control_id == "input_boundary") == "not_run"
+    assert not sandbox.commands
+
+
 def test_json_observation_checks_values_and_rejects_duplicate_keys(runtime):
     runner, probe, request, sandbox, _ = runtime
     case = probe.cases[0].model_copy(update={"stdout": "", "stdout_json": {"sum": 7}})
@@ -241,23 +255,33 @@ def test_ats_oracle_compares_observed_behavior_without_exposing_expected_values(
 
     runner, _, request, sandbox, _ = runtime
     (approved,) = ats_probes()
-    adapter = runner((approved,))
+    adapter = runner((approved,), require_security=True)
     (criterion,) = adapter.acceptance_catalog()[approved.format]
     assert criterion.id == "ATS_RECONCILIACION"
     assert set(criterion.model_dump()) == {"id", "description", "verification"}
     for observable in ("código de salida 0", "stderr vacío", "lista vacía"):
         assert observable in criterion.verification
-    first, reordered = approved.cases
+    first, reordered, invalid = approved.cases
     assert first.args != reordered.args
     assert first.stdout_json == reordered.stdout_json
 
-    sandbox.outputs = {case.args: json.dumps(case.stdout_json) for case in approved.cases}
-    assert adapter.test(request).passed
+    sandbox.outputs = {
+        first.args: json.dumps(first.stdout_json),
+        reordered.args: json.dumps(reordered.stdout_json),
+        invalid.args: ProcessResult(2, "", "entrada CSV inválida\n"),
+    }
+    approved_result = adapter.test(request)
+    assert approved_result.passed
+    assert set(approved_result.security.artifact_digests) == set(request.artifact_refs)
+    results = {row.control_id: row.result for row in approved_result.security.controls}
+    assert results["financial_integrity"] == results["input_boundary"] == "passed"
+    assert results["web_access"] == "not_applicable"
     assert len(sandbox.commands) == 1 + len(approved.cases)
 
     incorrect = json.loads(sandbox.outputs[reordered.args])
     incorrect["CENT-POS"]["delta"] = "0.00"
     sandbox.outputs[reordered.args] = json.dumps(incorrect)
-    result = runner((approved,)).test(request)
+    result = runner((approved,), require_security=True).test(request)
     assert not result.passed and result.repairable
     assert any(reordered.name in check for check in result.checks)
+    assert next(row.result for row in result.security.controls if row.control_id == "financial_integrity") == "failed"

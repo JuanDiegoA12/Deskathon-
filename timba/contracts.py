@@ -2,12 +2,12 @@
 
 import json
 from enum import StrEnum
-from typing import Annotated, Protocol, runtime_checkable
+from typing import Annotated, Literal, Protocol, runtime_checkable
 from uuid import UUID, uuid5
 
 from pydantic import (
     AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, JsonValue,
-    StringConstraints, model_validator,
+    StrictBool, StringConstraints, model_serializer, model_validator,
 )
 
 def utf8_text(value: str) -> str:
@@ -107,10 +107,39 @@ class TestRequest(Contract):
     timeout_seconds: Timeout = 300
 
 
+SecurityControlId = Literal[
+    "artifact_integrity", "input_boundary", "web_access", "network_boundary",
+    "extension_permissions", "erp_isolation", "authorized_writes", "financial_integrity", "csv_formula",
+]
+Sha256 = Annotated[str, StringConstraints(pattern=r"^[a-f0-9]{64}$")]
+
+
+class SecurityEvidence(Contract):
+    control_id: SecurityControlId
+    applicable: StrictBool
+    severity: Literal["high", "critical"]
+    result: Literal["passed", "failed", "not_run", "not_applicable"]
+    evidence: Text
+    limitation: Text
+
+
+class SecurityReport(Contract):
+    controls: tuple[SecurityEvidence, ...]
+    artifact_digests: dict[Text, Sha256] = Field(default_factory=dict)
+
+
 class ValidationResult(Contract):
     passed: bool
     repairable: bool = False
     checks: list[Text] = Field(default_factory=list)
+    security: SecurityReport | None = None
+
+    @model_serializer(mode="wrap")
+    def omit_absent_security(self, serialize):
+        data = serialize(self)
+        if self.security is None:
+            data.pop("security", None)
+        return data
 
     @model_validator(mode="after")
     def valid_outcome(self):

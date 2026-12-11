@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from importlib import import_module
 from typing import Annotated
@@ -14,19 +14,17 @@ from .agents import AgentSet
 from .contracts import (
     BuildRequest, BuildResponse, BuildRunner, Contract, ErrorCode, Failure,
     ModelProvider, ModelRequest, ModelResponse, ProjectState, RuntimeFailure,
-    SearchProvider, TestRequest, TestRunner, ValidationResult,
+    SearchProvider, SecurityControlId, TestRequest, TestRunner, ValidationResult,
 )
 from .environment import AuthorizedResource, AuthorizedSystem, EnvironmentExplorer, PortableId
 from .public_research import PublicSourceReader
-from .specialized import AcceptanceCatalog, InferenceTimeouts, PrivacyPolicy, Topic, create_specialized_agents
+from .security import CREDENTIALS
+from .specialized import AcceptanceCatalog, InferenceTimeouts, PrivacyPolicy, SoftwareFormat, Topic, create_specialized_agents
 
 _SENSITIVE = re.compile(
-    r"-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----"
-    r"|\b(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|AKIA|ASIA)[A-Za-z0-9_-]{16,}"
-    r"|[a-z][a-z0-9+.-]*://[^\s/@]+:[^\s/@]+@"
-    r"|\b(?:api[ _-]?key|password|passwd|token|secret|contrase(?:ñ|n)a)\s*[=:]\s*[\"']?[^\s,;\"'{}]{5,}"
-    r"|\b[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
-    r"|(?:/(?:home|users|etc)/|\b[A-Z]:\\Users\\)[^\s\"']+",
+    CREDENTIALS.pattern
+    + r"|\b[A-Za-z0-9_.+%-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    + r"""|(?:/(?:home|users|etc)/|\b[A-Z]:\\Users\\)[^\s"']+""",
     flags=re.IGNORECASE,
 )
 
@@ -106,6 +104,7 @@ class RuntimeBindings:
     artifact_resolver: ArtifactResolver | None = None
     inference_timeouts: InferenceTimeouts = field(default_factory=InferenceTimeouts)
     acceptance_catalog: AcceptanceCatalog = field(default_factory=dict)
+    security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] = field(default_factory=dict)
 
     def __post_init__(self):
         ports = ((self.model, "generate"), (self.search, "search"), (self.build, "build"), (self.test, "test"))
@@ -149,6 +148,7 @@ class RuntimeBindings:
 
         policy = PrivacyPolicy(
             model_is_local=self.model_is_local,
+            public_input_confirmed=options.public_input_confirmed,
             runners_are_local=self.runners_are_local,
             public_search_topics=tuple(sorted(options.public_search_topics)),
             external_model_projects=() if self.model_is_local else (project.id,),
@@ -165,6 +165,7 @@ class RuntimeBindings:
             test=self.test if self.runners_are_local else _PublicTest(self.test),
             privacy=policy, environment=environment, source_reader=self.source_reader,
             inference_timeouts=self.inference_timeouts, acceptance_catalog=self.acceptance_catalog,
+            require_security=True, security_by_format=self.security_by_format,
         )
 
 

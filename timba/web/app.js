@@ -51,6 +51,7 @@ const ui = id => document.getElementById(id);
 let view;
 let runtimeRequest = 0;
 let saving = false;
+let accessToken;
 
 function node(tag, className, content) {
   const item = document.createElement(tag);
@@ -121,18 +122,66 @@ class RequestError extends Error {
   }
 }
 
-async function request(path, { method = "GET", body, signal } = {}) {
+async function fetchLocal(path, { headers, signal, ...options } = {}) {
   const timeout = AbortSignal.timeout(12000);
+  const sentToken = accessToken;
   const response = await fetch(path, {
-    method,
+    ...options,
     signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
     cache: "no-store",
+    credentials: "omit",
+    mode: "same-origin",
+    redirect: "error",
+    headers: { ...headers, ...(sentToken ? { Authorization: `Bearer ${sentToken}` } : {}) }
+  });
+  if (response.status === 401 && accessToken === sentToken) {
+    accessToken = undefined;
+    const dialog = ui("local-access");
+    if (!dialog.open) dialog.showModal();
+  }
+  return response;
+}
+
+async function request(path, { method = "GET", body, signal } = {}) {
+  const response = await fetchLocal(path, {
+    method, signal,
     headers: { Accept: "application/json", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
     body: body === undefined ? undefined : JSON.stringify(body)
   });
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new RequestError(response.status, payload);
   return payload;
+}
+
+async function unlockWorkspace(event) {
+  event.preventDefault();
+  const submit = ui("access-submit");
+  const input = ui("access-token");
+  const token = input.value.trim();
+  if (submit.disabled) return;
+  if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
+    feedback("access-feedback", "Revisa el token que configuraste al iniciar Timba.", "error");
+    input.focus();
+    return;
+  }
+  accessToken = token;
+  submit.disabled = true;
+  feedback("access-feedback", "");
+  try {
+    await request("/runtime");
+    ui("local-access").close();
+    stopView();
+    view = null;
+    navigate();
+    ui(view?.screen === "library" ? "library-heading" : "workspace-heading").focus();
+  } catch (error) {
+    accessToken = undefined;
+    feedback("access-feedback", errorText(error, "No se pudo comprobar el acceso a Timba."), "error");
+    input.focus();
+  } finally {
+    input.value = "";
+    submit.disabled = false;
+  }
 }
 
 function errorText(error, fallback) {
@@ -149,7 +198,7 @@ function route() {
 }
 
 function navigate() {
-  if (window.location.hash === "#contenido") return;
+  if (window.location.hash === "#contenido" && view) return;
   const next = route();
   if (view && view.screen === next.screen && view.id === next.id) return;
   const focusHeading = Boolean(view);
@@ -553,6 +602,25 @@ function safeDownload(value) {
   }
 }
 
+async function downloadArtifact(url, signal) {
+  const response = await fetchLocal(url, { signal, headers: { Accept: "application/octet-stream" } });
+  if (!response.ok) throw new RequestError(response.status, await response.json().catch(() => null));
+
+  const disposition = response.headers.get("Content-Disposition");
+  const filename = /^attachment; filename="([A-Za-z0-9][A-Za-z0-9._-]{0,127})"$/.exec(disposition)?.[1];
+  if (!filename || response.headers.get("Content-Type") !== "application/octet-stream") {
+    throw new Error("El servidor no devolvió un adjunto válido.");
+  }
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const link = node("a");
+  link.href = objectUrl;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+}
+
 function resultGroup(heading, ...body) {
   const section = node("section", "delivery-group");
   section.append(node("h3", null, heading), ...body);
@@ -626,7 +694,7 @@ async function readFindings(current) {
   }
 }
 
-function renderDelivery(delivery) {
+function renderDelivery(delivery, current) {
   const content = ui("delivery-result");
   const criteria = node("ul", "delivery-list");
   for (const criterion of delivery.criteria) {
@@ -645,11 +713,28 @@ function renderDelivery(delivery) {
     const url = safeDownload(artifact.download_url);
     if (url) {
       downloadable = true;
-      const link = node("a", "button button-secondary", "Descargar");
-      link.href = url;
-      link.download = "";
-      link.setAttribute("aria-label", `Descargar ${artifact.ref}`);
-      item.append(link);
+      const button = node("button", "button button-secondary", "Descargar");
+      button.type = "button";
+      button.setAttribute("aria-label", `Descargar ${artifact.ref}`);
+      const status = node("span", "feedback");
+      status.setAttribute("role", "status");
+      status.hidden = true;
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        status.hidden = true;
+        try {
+          await downloadArtifact(url, current.controller.signal);
+        } catch (error) {
+          if (current === view) {
+            status.textContent = errorText(error, "No se pudo descargar el archivo. Vuelve a intentarlo.");
+            status.dataset.type = "error";
+            status.hidden = false;
+          }
+        } finally {
+          button.disabled = false;
+        }
+      });
+      item.append(button, status);
     } else {
       item.append(badge(node("span", "badge"), "Solo referencia", "waiting"));
     }
@@ -676,7 +761,7 @@ async function readDelivery(current) {
   try {
     const delivery = await request(projectPath(current, "/delivery"), { signal: current.controller.signal });
     if (current !== view) return;
-    renderDelivery(delivery);
+    renderDelivery(delivery, current);
     current.deliveryLoaded = true;
   } catch (error) {
     if (current !== view) return;
@@ -858,6 +943,8 @@ for (const button of document.querySelectorAll("[data-example]")) {
   });
 }
 
+ui("local-access").addEventListener("cancel", event => event.preventDefault());
+ui("access-form").addEventListener("submit", unlockWorkspace);
 ui("brief-form").addEventListener("submit", saveBrief);
 ui("execution-form").addEventListener("submit", event => {
   event.preventDefault();

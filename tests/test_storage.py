@@ -1,9 +1,47 @@
+import os
+import stat
 from uuid import uuid4
 
 import pytest
 
 from timba.contracts import Stage
 from timba.storage import ProjectConflict, ProjectNotFound, SQLiteStore
+
+
+def test_storage_creates_private_database_and_locks_with_public_umask(tmp_path):
+    path = tmp_path / "projects.sqlite3"
+    previous_umask = os.umask(0o022)
+    try:
+        store = SQLiteStore(path)
+        project = store.create("Requisito privado")
+        with store.execution(project.id) as acquired:
+            assert acquired
+            assert stat.S_IMODE(store.lock_dir.stat().st_mode) == 0o700
+            lock = store.lock_dir / f"{project.id}.lock"
+            assert stat.S_IMODE(lock.stat().st_mode) == 0o600
+    finally:
+        os.umask(previous_umask)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+def test_storage_restricts_existing_database_and_locks_without_losing_projects(tmp_path):
+    path = tmp_path / "projects.sqlite3"
+    store = SQLiteStore(path)
+    project = store.create("Mantener requisito")
+    with store.execution(project.id):
+        pass
+    lock = store.lock_dir / f"{project.id}.lock"
+    path.chmod(0o644)
+    store.lock_dir.chmod(0o755)
+    lock.chmod(0o644)
+
+    reopened = SQLiteStore(path)
+    assert reopened.get(project.id) == project
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    with reopened.execution(project.id) as acquired:
+        assert acquired
+        assert stat.S_IMODE(reopened.lock_dir.stat().st_mode) == 0o700
+        assert stat.S_IMODE(lock.stat().st_mode) == 0o600
 
 
 def test_create_and_events_survive_reopening(tmp_path):

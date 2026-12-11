@@ -9,6 +9,22 @@
   <script src="/assets/app.js" defer></script>
 </head>
 <body>
+  <dialog id="local-access" class="panel access-dialog" aria-labelledby="access-heading">
+    <header class="panel-heading">
+      <div>
+        <h2 id="access-heading">Acceso a Timba</h2>
+        <p>Introduce el token que configuraste al iniciar Timba.</p>
+      </div>
+    </header>
+    <form id="access-form" class="request-form" autocomplete="off">
+      <label for="access-token">Token local</label>
+      <input id="access-token" type="password" required autofocus maxlength="128" spellcheck="false">
+      <div class="form-actions">
+        <button class="button button-primary" id="access-submit" type="submit">Acceder</button>
+      </div>
+      <p id="access-feedback" class="feedback" role="status" hidden></p>
+    </form>
+  </dialog>
   <a class="skip-link" href="#contenido">Saltar al contenido</a>
   <aside class="sidebar">
     <a class="brand" href="#solicitud" aria-label="Timba, espacio de trabajo">

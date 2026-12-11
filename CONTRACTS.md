@@ -87,3 +87,10 @@ En `AgentTask.inputs`, `results` contiene los resultados previos pertinentes, in
 - `RuntimeBindings.inference_timeouts` permite ajustar Analista, Investigador y Arquitecto y conserva el valor de 60 s para composiciones existentes. La fábrica local usa 180 s para el Arquitecto. Los adaptadores reciben el plazo en el campo existente `ModelRequest.timeout_seconds`.
 - `GET /runtime` conserva `available` y `message`, y añade `reason` con un código de diagnóstico o `null`. El HTTP 503 de inicio conserva `detail` como texto. La disponibilidad se evalúa al componer el runtime y se vuelve a evaluar al reiniciar la aplicación.
 - Las cuatro firmas públicas y `timba/contracts.py` conservan el contrato de M04.
+
+## Perfil y evidencia de seguridad M10
+
+- Los cuatro puertos conservan sus firmas. El diseño puede llevar un `security_profile` generado por el núcleo a partir del formato, permisos y controles adicionales. El perfil viaja como parte del blueprint en `BuildRequest.specification`.
+- `ValidationResult.security` es un reporte aditivo. Persiste observaciones por control y huellas SHA-256 por referencia del candidato. Las composiciones web exigen cobertura y evidencia aplicable. La composición M05 declara controles de sondas por `ProbeCase.security_controls`, con argumentos y expectativas en la configuración del operador.
+- El ZIP M05 se vuelve a medir al descargar. El resolver rechaza una divergencia del digest o un digest ausente en una entrega sellada. Los proyectos históricos con resultado previo a M10 conservan su esquema.
+- El perfil HTTP local requiere `Authorization: Bearer <token>` para el estado, proyectos, eventos y artefactos. `/delivery` incluye el reporte de la entrega aprobada cuando existe. `/findings` expone los controles registrados sin referencias internas de candidatos. Consulta el [procedimiento de seguridad](docs/SECURITY.md).
