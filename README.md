@@ -99,9 +99,9 @@ Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el reco
 
 ## Arranque del runtime local
 
-### Entrega a Juan · M08
+### Entrega a Juan · M09
 
-Integra el commit de núcleo `ff79761ff54a44dcf48ad8fdc505f0583905ba3f` de `feature/matu-core`. Juan es responsable de toda la infraestructura de ejecución y su operación. El núcleo conserva los cuatro puertos públicos de [CONTRACTS.md](CONTRACTS.md#integración-local-m05). La composición de confianza mantiene la firma de `TrustedDeployment` y acepta sondas vinculadas por ID estable. Antes de habilitar la demo, revisa [el catálogo y las observaciones ATS](docs/aceptacion-ats.md) y carga `ats_probes()` desde el checkout en el módulo de despliegue. Los valores esperados residen en el entorno de validación de Juan.
+Usa la revisión publicada de `feature/matu-core` que incluya M09 y registra su SHA con `git rev-parse HEAD`. Juan es responsable de toda la infraestructura de ejecución y su operación. El núcleo conserva los cuatro puertos públicos de [CONTRACTS.md](CONTRACTS.md#integración-local-m05). La composición de confianza mantiene la firma de `TrustedDeployment` y acepta sondas vinculadas por ID estable. Antes de habilitar la demo, revisa [el catálogo y las observaciones ATS](docs/aceptacion-ats.md) y carga `ats_probes()` desde el checkout en el módulo de despliegue. Los valores esperados residen en el entorno de validación de Juan.
 
 **Configuración.** Activa el entorno Python del proyecto y configura el proceso desde raíz del repositorio. Usa el perfil local y el presupuesto de USD 0.
 
@@ -134,7 +134,13 @@ TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime   python -m uvicorn timba
 
 Desde otra terminal consulta `curl -fsS http://127.0.0.1:8000/runtime`. Comprueba `available` y `downloads`. Si falta un requisito, la API devuelve un código `reason` y una acción. Corrige la causa y reinicia Timba. La disponibilidad se comprueba al cargar la fábrica. La capacidad efectiva de OpenCode debe verificarse durante la primera ejecución aislada autorizada.
 
-**Aceptación y evidencia.** Sigue el [guion de demostración](docs/DEMO.md) con los [casos sintéticos ATS](docs/aceptacion-ats.md). Guarda la solicitud desde la interfaz, revisa permisos y ejecuta. Registra la revisión de Git, la respuesta de disponibilidad, el ID de la imagen, el UUID, los eventos, fuentes y diseño, y las observaciones por criterio. Si el candidato aprueba, descarga el ZIP desde Timba, conserva su SHA256 y comprueba el ejemplo del README en un entorno aislado autorizado. El resultado debe coincidir con el oráculo. Si interviene una reparación, conserva el hallazgo y el resultado del nuevo intento.
+#### Checklist de primera ejecución
+
+- [ ] Desde el checkout, carga `ats_probes()` en `TrustedDeployment`. Confirma OpenCode aislado, comprobación vigente de precio cero, Ollama local y SearXNG con búsqueda JSON.
+- [ ] Ejecuta los smoke tests de Ollama y Docker rootless. Comprueba además `python -I -m pytest --version` dentro del sandbox de validación usando la imagen aprobada. La disponibilidad de `/runtime` solo acredita las comprobaciones de arranque.
+- [ ] En la interfaz, pega la solicitud del [guion ATS](docs/DEMO.md#solicitud-para-pegar), guarda el UUID, selecciona temas públicos y deja los recursos sin seleccionar para el ejecutor externo. Confirma que el insumo es público y autoriza OpenCode para ese proyecto.
+- [ ] Verifica el diseño `cli`, el criterio `ATS_RECONCILIACION` y los dos casos del [oráculo sintético](docs/aceptacion-ats.md). Los demás formatos necesitan sus propias sondas y observaciones de confianza. Ante una interrupción con el proyecto activo, reanuda con la reserva y el runtime originales. Si queda en estado terminal, revisa el motivo y reutiliza el texto en otro borrador cuando corresponda.
+- [ ] Si el proyecto completa, descarga el ZIP desde la interfaz. Revisa el README indicado en `timba.json` y comprueba su ejemplo en un entorno aislado autorizado. Conserva SHA de Git y del ZIP, ID de imagen, UUID, estado, diseño, eventos y resultados de las sondas.
 
 ## Skills de Codex
 

@@ -32,10 +32,13 @@ def ats_probes() -> tuple[CriterionProbe, ...]:
         ),
         verification=(
             "Ejecuta python app.py --csv-a <texto CSV> --csv-b <texto CSV>. Cada CSV tiene columnas "
-            "clave,importe. Stdout es un objeto JSON indexado por clave con estado, a, b y delta. "
+            "clave,importe. Conserva los ceros iniciales de la clave. La ejecución correcta tiene "
+            "código de salida 0 y stderr vacío. Stdout contiene solo un objeto JSON por claves, "
+            "con estado, a, b y delta para cada clave. "
             "Estados: coincidencia, diferencia, solo_a, solo_b, duplicado_a y duplicado_b. "
             "a y b son listas de importes ordenadas por valor ascendente que conservan multiplicidad. "
-            "Importes y delta se representan como cadenas con dos decimales; delta es null si falta "
+            "Usa una lista vacía para el lado ausente. Representa importes y delta como cadenas "
+            "con dos decimales. Delta es null si falta "
             "un lado o hay duplicados. La exportación conserva la lógica al invertir las filas."
         ),
         cases=(

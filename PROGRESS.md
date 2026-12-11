@@ -1,5 +1,11 @@
 # Progreso
 
+## M09 · Auditoría para la primera ejecución real
+
+- **ATS.** El criterio público ahora explicita ceros iniciales, lado ausente, salida 0 y stderr vacío. Conserva entradas y resultados esperados en las sondas del operador. El [checklist para Juan](README.md#checklist-de-primera-ejecución) y el guion distinguen disponibilidad, generación, aprobación y uso del ZIP.
+- **Auditoría.** En navegador, el núcleo guardó un borrador sin runtime, lo mostró en la biblioteca, permitió reabrirlo y confirmó la cancelación. Las pruebas controladas cubren los relevos entre agentes, las sondas autorizadas, checkpoints, reparaciones y descarga. El catálogo ATS cubre la CLI. Otros formatos dependen de las sondas y mecanismos de observación que autorice el operador.
+- **Pendiente.** Juan sigue publicado en `c565708`. En el host comprobado no respondieron Timba, Ollama ni SearXNG, faltaban Docker rootless y OpenCode y no estaba configurado `TrustedDeployment`. Sigue pendiente validar la imagen con Pytest, la generación ATS, el ejemplo del README generado y la descarga real.
+
 ## Continuación tras INC01 · Cobertura antes de generar
 
 - La composición local verifica el blueprint persistido y su cobertura antes de invocar OpenCode. Si falta cobertura, registra qué criterios requieren validación adicional. El Verificador mantiene el mismo control sobre los candidatos y su checkpoint.

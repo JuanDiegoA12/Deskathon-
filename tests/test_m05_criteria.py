@@ -245,6 +245,8 @@ def test_ats_oracle_compares_observed_behavior_without_exposing_expected_values(
     (criterion,) = adapter.acceptance_catalog()[approved.format]
     assert criterion.id == "ATS_RECONCILIACION"
     assert set(criterion.model_dump()) == {"id", "description", "verification"}
+    for observable in ("código de salida 0", "stderr vacío", "lista vacía"):
+        assert observable in criterion.verification
     first, reordered = approved.cases
     assert first.args != reordered.args
     assert first.stdout_json == reordered.stdout_json
