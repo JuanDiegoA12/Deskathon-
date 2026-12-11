@@ -1,5 +1,13 @@
 # Progreso
 
+## M08 · Cierre funcional del núcleo
+
+- **Aceptación.** Núcleo en `0731832`. El catálogo del operador vincula pruebas a formato e ID estable, fija el significado de cada criterio y exige los IDs obligatorios. Cada caso verifica observaciones de salida, código y errores. Los criterios sin cobertura requieren validación adicional y bloquean la entrega. El primer catálogo ATS usa dos CSV sintéticos, el oráculo versionado y una segunda entrada en orden invertido. Los cuatro puertos públicos conservan sus firmas.
+- **Investigación y entrega.** El Arquitecto recibe menciones acotadas de funcionalidades, componentes y normas y declaraciones de licencia reconocidas. La interfaz proyecta fuentes y procedencia, formato, enfoque y entregables, información pendiente y comprobaciones rechazadas. La entrega aprobada enlaza el ZIP y orienta al usuario hacia las instrucciones incluidas.
+- **Verificación.** Pytest: 217 aprobadas, dos pruebas de servicios reales omitidas y una advertencia de deprecación de TestClient. Node: dos pruebas aprobadas y sintaxis correcta. Se comprobó la comparación con el oráculo ATS usando observaciones controladas, el rechazo de un importe incorrecto y la descarga de prueba. La generación ATS con servicios reales y el ZIP correspondiente siguen pendientes.
+- **Disponibilidad.** La rama remota de Juan seguía en `c565708`. El host consultado no respondió en los puertos de Timba, Ollama y SearXNG. Faltaban el socket rootless, Docker, OpenCode y las variables `TIMBA_RUNTIME_FACTORY` y `TIMBA_M05_DEPLOYMENT`. Juan es responsable de desplegar y operar la infraestructura. La comprobación no alcanza su computador.
+- **Traspaso.** [Arranque y entrega a Juan](README.md#arranque-del-runtime-local), [aceptación sintética](docs/aceptacion-ats.md), [guion de demo](docs/DEMO.md) y [pitch](docs/PITCH.md).
+
 ## M07 · Preparación final del núcleo
 
 - **Núcleo.** Plazos de inferencia configurables por agente. La composición local fija 60 s para Analista e Investigador y 180 s para Arquitecto, a partir de los 81,9 s observados en M06. Los cuatro puertos conservan sus firmas. Prompts más concisos y JSON compacto, con la misma validación Pydantic.

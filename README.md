@@ -30,6 +30,7 @@ Abre `http://127.0.0.1:8000/`. Guarda la solicitud, revisa los recursos y permis
 | `GET /projects/{id}/execution` | Devuelve las opciones persistidas para reanudar el proyecto con el mismo runtime. |
 | `GET /projects/{id}` | Consulta etapa, revisión, fechas, contador de reparaciones y error público. |
 | `GET /projects/{id}/events?after=-1&limit=100` | Lee eventos en orden. Usa la última secuencia recibida como próximo `after`. |
+| `GET /projects/{id}/findings` | Muestra fuentes, diseño registrado y hallazgos visibles del proyecto. |
 | `GET /projects/{id}/result` | Lista referencias aceptadas de un proyecto completado. Devuelve HTTP 409 mientras no haya un resultado válido. |
 | `GET /projects/{id}/delivery` | Consulta criterios, comprobaciones y artefactos aprobados con sus descargas disponibles. |
 | `GET /projects/{id}/artifacts/{index}` | Descarga por posición dentro del resultado aprobado si el runtime autorizado resuelve la referencia. |
@@ -98,33 +99,42 @@ Los mocks viven únicamente en `tests/`. `python -m pytest -q` comprueba el reco
 
 ## Arranque del runtime local
 
+### Entrega a Juan · M08
+
+Integra el commit de núcleo `07318328480783a3198d0ca893dcc319714279b4` de `feature/matu-core`. Juan es responsable de toda la infraestructura de ejecución y su operación. El núcleo conserva los cuatro puertos públicos de [CONTRACTS.md](CONTRACTS.md#integración-local-m05). La composición de confianza mantiene la firma de `TrustedDeployment` y acepta sondas vinculadas por ID estable. Antes de habilitar la demo, revisa [el catálogo y las observaciones ATS](docs/aceptacion-ats.md) y carga `ats_probes()` desde el checkout en el módulo de despliegue. Los valores esperados residen en el entorno de validación de Juan.
+
+**Configuración.** Activa el entorno Python del proyecto y configura el proceso desde raíz del repositorio. Usa el perfil local y el presupuesto de USD 0.
+
+| Variable | Valor o requisito |
+| --- | --- |
+| `TIMBA_RUNTIME_FACTORY` | `timba.m05_runtime:create_runtime`. |
+| `TIMBA_DB` | Archivo SQLite privado sobre un volumen local. Usa una base dedicada para la demo. |
+| `TIMBA_M05_RUNTIME_ID` | Identificador de esta configuración. Usa uno nuevo si cambian las sondas o la ubicación de artefactos. |
+| `TIMBA_M05_ARTIFACT_ROOT` | Directorio privado, exclusivo y existente. |
+| `TIMBA_M05_DOCKER_IMAGE` | ID local `sha256:…` de la imagen aprobada con Python y las dependencias de validación. |
+| `TIMBA_DOCKER_CONTEXT` | Contexto Docker rootless local con seccomp y cgroup v2 con systemd y límites efectivos. |
+| `TIMBA_M05_SEARCH_ENDPOINT` | SearXNG autorizado con búsqueda JSON, por ejemplo `http://127.0.0.1:8888/search`. Para esa URL, configura `TIMBA_M05_SEARCH_LOOPBACK=true`. |
+| `TIMBA_M05_PUBLIC_TOPICS` | Temas públicos autorizados, separados por comas. |
+| `TIMBA_M05_SOURCE_HOSTS` | Hosts públicos exactos que el lector puede consultar, separados por comas. |
+| `TIMBA_M05_DEPLOYMENT` | `modulo:funcion` de Juan con ejecutor de OpenCode aislado, comprobador de precio cero y sondas autorizadas. Debe rechazar modelos cuyo precio cero no pueda confirmar. |
+| `OLLAMA_BASE_URL`, `OLLAMA_MODEL` | Perfil local `http://127.0.0.1:11434`, `qwen3:1.7b` y nube desactivada en el servicio. |
+| `FREE_ONLY`, `MAX_COST_USD` | `true` y `0`. |
+| `TIMBA_M05_ANALYST_TIMEOUT_SECONDS`, `TIMBA_M05_RESEARCHER_TIMEOUT_SECONDS`, `TIMBA_M05_ARCHITECT_TIMEOUT_SECONDS` | Límites opcionales. Valores por defecto de 60, 60 y 180 segundos. Rango mayor que cero y hasta 3600. |
+
+**Disponibilidad y arranque.** Comprueba aislamiento y recursos del daemon, la presencia de la imagen, el modelo en Ollama y la respuesta JSON de búsqueda. Las dos pruebas opt-in verifican inferencia local y aislamiento con la imagen aprobada.
+
 ```bash
-TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
+docker --context "${TIMBA_DOCKER_CONTEXT:-rootless}" info
+docker --context "${TIMBA_DOCKER_CONTEXT:-rootless}" image inspect "$TIMBA_M05_DOCKER_IMAGE" --format '{{.Id}}'
+curl -fsS --max-time 5 "${OLLAMA_BASE_URL:-http://127.0.0.1:11434}/api/tags"
+curl -fsS --max-time 5 --data-urlencode 'q=SearXNG' --data-urlencode 'format=json' "$TIMBA_M05_SEARCH_ENDPOINT"
+TIMBA_TEST_OLLAMA=1 TIMBA_TEST_DOCKER_IMAGE="$TIMBA_M05_DOCKER_IMAGE"   python -m pytest -q tests/test_juan_runtime_integration.py
+TIMBA_RUNTIME_FACTORY=timba.m05_runtime:create_runtime   python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1
 ```
 
-Juan prepara los servicios y el módulo de despliegue. Desde la raíz del repo, activa el entorno Python de [puesta en marcha](#puesta-en-marcha) y ejecuta las pruebas. Confirma que Docker usa el socket rootless local, que la imagen aprobada está presente, que Ollama tiene el modelo local cargado y la nube desactivada, y que SearXNG acepta consultas públicas en JSON. Configura `FREE_ONLY=true`, `MAX_COST_USD=0`, `OLLAMA_BASE_URL=http://127.0.0.1:11434` y `OLLAMA_MODEL=qwen3:1.7b` para el perfil local. Usa un volumen local para `TIMBA_DB` y el módulo de despliegue de Juan disponible en el entorno Python.
+Desde otra terminal consulta `curl -fsS http://127.0.0.1:8000/runtime`. Comprueba `available` y `downloads`. Si falta un requisito, la API devuelve un código `reason` y una acción. Corrige la causa y reinicia Timba. La disponibilidad se comprueba al cargar la fábrica. La capacidad efectiva de OpenCode debe verificarse durante la primera ejecución aislada autorizada.
 
-Configura las variables siguientes antes de ejecutar el comando de arranque.
-
-| Variable | Valor requerido |
-| --- | --- |
-| `TIMBA_M05_RUNTIME_ID` | Identificador de la revisión de esta composición. |
-| `TIMBA_M05_ARTIFACT_ROOT` | Directorio privado, exclusivo y existente. |
-| `TIMBA_M05_DOCKER_IMAGE` | ID `sha256:…` de una imagen local aprobada con las dependencias de validación. |
-| `TIMBA_DOCKER_CONTEXT` | Contexto local rootless. Se comprueban seccomp, cgroup v2 con systemd y límites efectivos. |
-| `TIMBA_M05_SEARCH_ENDPOINT` | Instancia SearXNG autorizada. Para localhost configura también `TIMBA_M05_SEARCH_LOOPBACK=true`. |
-| `TIMBA_M05_PUBLIC_TOPICS` | Temas públicos autorizados separados por comas. |
-| `TIMBA_M05_DEPLOYMENT` | `modulo:funcion` de confianza que devuelve `TrustedDeployment`. |
-| `TIMBA_M05_SOURCE_HOSTS` | Lista opcional de hosts públicos exactos separados por comas. |
-| `TIMBA_M05_ANALYST_TIMEOUT_SECONDS` | Plazo de inferencia del Analista, 60 s por defecto. |
-| `TIMBA_M05_RESEARCHER_TIMEOUT_SECONDS` | Plazo para planificar búsquedas, 60 s por defecto. |
-| `TIMBA_M05_ARCHITECT_TIMEOUT_SECONDS` | Plazo de inferencia del Arquitecto local, 180 s por defecto. |
-
-Los plazos son segundos finitos mayores que cero y de hasta 3600. La fábrica comprueba Docker rootless, la imagen, el modelo Ollama y una consulta SearXNG de hasta cinco segundos con el término público fijo `SearXNG`. El adaptador solicita JSON local y mantiene el permiso de inferencia externa desactivado. `TrustedDeployment` aporta un ejecutor de OpenCode aislado, una comprobación de precio vigente y pruebas funcionales aprobadas por el operador. OpenCode recibe autorización externa únicamente cuando coincide la ejecución reservada del proyecto público confirmado. El comprobador debe rechazar todo modelo cuyo precio cero no pueda confirmar. Configurar permisos de herramientas en OpenCode complementa el aislamiento del proceso y la restricción de salida de red. [Permisos oficiales de OpenCode](https://opencode.ai/docs/permissions/)
-
-Abre la interfaz local y consulta la disponibilidad del runtime. Si hay un bloqueo, puedes guardar la solicitud y volver a consultar después de que el operador corrija la causa y reinicie Timba. Con el runtime disponible, selecciona los temas y permisos del proyecto, inicia la ejecución y consulta sus eventos. La entrega muestra los criterios y las comprobaciones. El ZIP se habilita al aprobar el candidato.
-
-Para el primer ATS, vincula `CriterionProbe` y `ProbeCase` al blueprint revisado siguiendo la [guía de aceptación](docs/aceptacion-ats.md). Cada criterio requiere evidencia específica de sus sondas. El recorrido con servicios instalados y el ZIP real quedan pendientes de validar en el equipo de Juan.
+**Aceptación y evidencia.** Sigue el [guion de demostración](docs/DEMO.md) con los [casos sintéticos ATS](docs/aceptacion-ats.md). Guarda la solicitud desde la interfaz, revisa permisos y ejecuta. Registra la revisión de Git, la respuesta de disponibilidad, el ID de la imagen, el UUID, los eventos, fuentes y diseño, y las observaciones por criterio. Si el candidato aprueba, descarga el ZIP desde Timba, conserva su SHA256 y comprueba el ejemplo del README en un entorno aislado autorizado. El resultado debe coincidir con el oráculo. Si interviene una reparación, conserva el hallazgo y el resultado del nuevo intento.
 
 ## Skills de Codex
 
