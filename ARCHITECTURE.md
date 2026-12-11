@@ -36,3 +36,7 @@ La interfaz deriva el estado de los cinco agentes de las transiciones y eventos 
 Los permisos de inicio quedan ligados al UUID y a la revisión de configuración del runtime. La composición verifica el alcance de los recursos al iniciar o reanudar. Los puertos externos solo reciben proyectos confirmados como públicos y la búsqueda utiliza temas públicos autorizados. El transporte HTTP loopback de SearXNG requiere una configuración explícita del operador. El lector público conserva la validación HTTPS y el bloqueo de redirecciones.
 
 La entrega consulta la versión aprobada y usa el resolutor de esa misma configuración para obtener archivos. FastAPI sirve los bytes como adjuntos. La ejecución o apertura de software generado queda fuera del origen de la fábrica.
+
+## Runtime y Deska integrados
+
+`timba.runtime` reúne Model Router, OpenCode, almacenamiento privado de artefactos, validación y sandbox de Juan. La composición web permanece en `timba.web_runtime`. El panel SDK 8 y las acciones MCP intercambian registros de forma local mediante proyecciones explícitas del estado. El estado y los resultados siguen bajo control del núcleo. [Avance y límites de Juan](JUAN_PROGRESS.md)

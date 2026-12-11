@@ -4,7 +4,7 @@
 
 - Construimos una fábrica autónoma de software especializado. Recibe necesidades, investiga soluciones, descubre el entorno autorizado, diseña, genera, prueba y entrega software funcional. El dominio inicial abarca tributación, contabilidad y auditoría, con posibilidad de ampliación.
 - Arquitectura aprobada: Python, FastAPI, SQLite, JSON, Pydantic, orquestador propio, OpenCode, Ollama ligero, proveedores gratuitos, Docker Engine, Pytest, HTML, CSS, JavaScript, Deska y MCP. Justifica cualquier framework o dependencia pesada. Usa Codex Plus para desarrollo. La inferencia del producto corre en su propio runtime.
-- **Matu** lleva núcleo, arquitectura, backend, orquestador, agentes, prompts, investigación y frontend. **Juan** lleva modelos, Model Router, OpenCode, sandbox, validadores, Deska Community Panel y MCP. Coordina antes de editar componentes de la otra persona y conserva los cambios existentes.
+- **Matu** lleva núcleo, arquitectura, backend, orquestador, agentes, prompts, investigación y frontend. **Juan** lleva modelos, Model Router, proveedores, OpenCode, sandbox, validadores, Deska Community Panel y MCP. Coordina antes de editar componentes de la otra persona y conserva los cambios existentes.
 
 ## Contexto y ejecución
 

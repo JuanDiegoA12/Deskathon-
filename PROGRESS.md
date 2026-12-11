@@ -9,3 +9,8 @@
 - **Siguiente tarea.** Acordar con Juan una fábrica concreta, comprobar el sandbox y ejecutar un proyecto público acotado con búsqueda autorizada y descarga auditada. Los límites están en [CONTRACTS.md](CONTRACTS.md#integración-web-m04).
 
 Mantener aquí solo el estado vigente y usar Git para el historial.
+
+## M05 · Integración en curso
+
+Ventana máxima local del 11 de diciembre de 2026, 08:57–13:57 (Guayaquil).
+Bases verificadas tras fetch: Matu `89ae047`, Juan `c565708`, ancestro `0b542f8`. Respaldo local `backup/matu-core-pre-m05`. El detalle original del runtime está en [JUAN_PROGRESS.md](JUAN_PROGRESS.md).
