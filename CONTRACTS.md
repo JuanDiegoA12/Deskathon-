@@ -1,15 +1,54 @@
-# Contratos
+# Contratos compartidos de Timba
 
-## Interfaces verificadas
+La definición ejecutable vive en [timba/contracts.py](timba/contracts.py). Los DTO de Pydantic v2 se serializan con `model_dump(mode="json")` y se reconstruyen con `model_validate` o `model_validate_json`. Rechazan campos desconocidos. Los UUID se representan como cadenas, las fechas incluyen zona horaria y los campos de datos aceptan JSON finito.
 
-Pendiente de verificación en el checkout del producto. Por cada interfaz confirmada, enlazar la definición o prueba que fija el contrato y registrar las entradas, salidas, errores y requisitos de compatibilidad. Añadir permisos y efectos secundarios cuando correspondan. Usar el código, los esquemas y las pruebas como referencia para actualizar este índice.
+## Puertos de runtime
 
-## Límites a verificar entre Matu y Juan
+Los puertos son síncronos y estructurales. Cada adaptador implementa su método y se inyecta desde la composición de la aplicación. El código del núcleo es independiente de proveedores, Router, OpenCode y sandbox.
 
-| Límite | Evidencia que debe quedar enlazada |
-| --- | --- |
-| Orquestador ↔ Model Router y proveedores | Solicitud estructurada, selección admitida, errores de capacidad o cuota, timeout y resultado. |
-| Orquestador ↔ OpenCode runner y sandbox | Solicitud de ejecución, estado y cancelación, resultado y referencias a artefactos, errores y garantías de aislamiento. |
-| Orquestador ↔ validadores técnicos | Entrada a validar, resultado y evidencia, criterios para aceptar, rechazar o reintentar. |
+| Puerto | Firma | Datos y resultado |
+| --- | --- | --- |
+| `ModelProvider` | `generate(request: ModelRequest) -> ModelResponse` | UUID de operación, `prompt`, pista de modelo opcional y timeout de 60 s. Devuelve `text`, `provider` y `model`. Juan resuelve la selección y los límites dentro del Router. |
+| `SearchProvider` | `search(request: SearchRequest) -> SearchResponse` | UUID, `query`, límite de 1 a 50 y timeout de 30 s. Devuelve `hits` de título, URL y extracto. Una lista vacía es una respuesta válida. |
+| `BuildRunner` | `build(request: BuildRequest) -> BuildResponse` | UUID de operación y proyecto, `specification` JSON, referencias previas opcionales y timeout de 600 s. Devuelve una lista no vacía de `artifact_refs` opacas. El runtime gestiona la ejecución y el aislamiento. |
+| `TestRunner` | `test(request: TestRequest) -> ValidationResult` | UUID de operación y proyecto, referencias de artefactos y timeout de 300 s. Devuelve `passed`, `repairable` y `checks`. Una validación negativa distingue rechazo reparable de rechazo definitivo. |
 
-Son puntos de revisión compartidos. Acordar los cambios entre ambos responsables antes de editar sus consumidores. Registrar aquí la versión, los modelos o esquemas reales y la prueba de compatibilidad cuando existan. Aplicar el mismo criterio a FastAPI y MCP cuando sus consumidores cambien.
+Los timeouts son segundos positivos con máximo de 3600. Cada adaptador debe hacer cumplir su timeout y tratar el UUID de operación como clave de idempotencia para la misma solicitud. Si un agente realiza varias llamadas para una tarea, asigna un UUID estable distinto a cada llamada. Los artefactos se identifican por referencias que el runtime puede resolver en su entorno autorizado.
+
+## Errores y validación
+
+- Las solicitudes y respuestas inválidas producen `pydantic.ValidationError` al construir o validar su DTO.
+- Los adaptadores comunican fallos esperados con `RuntimeFailure(Failure(code=…, message=…, retryable=…))`. Códigos: `unavailable`, `quota_exhausted`, `timeout`, `invalid_input`, `invalid_output`, `cancelled`, `execution_failed` y `validation_failed`. El mensaje debe ser apto para clientes y excluir secretos, trazas, comandos y datos privados.
+- `retryable` describe el fallo para el consumidor. El núcleo no promete reintentos de infraestructura automáticos. El presupuesto de reparaciones se aplica a validaciones negativas reparables, no a fallos de cuota o conectividad.
+- Una validación ejecutada que encuentre defectos devuelve `ValidationResult(passed=False, …)`. Un fallo para ejecutar la validación se comunica como `RuntimeFailure`.
+
+## Agentes, estado y eventos
+
+- `AgentTask` lleva `operation_id`, `project_id`, `stage`, `brief`, contador `attempt` de 0 a 2 e `inputs` JSON. La propiedad `role` deriva de la etapa. La construcción inicial usa 0 y las reparaciones usan 1 o 2.
+- `AgentResult` devuelve el mismo `operation_id`, el rol y `ok`. Un fallo incluye `error`. Construcción y reparación exitosas incluyen `artifact_refs`. Una validación ejecutada correctamente incluye un `ValidationResult` incluso cuando `passed=False`.
+- `ProjectState` contiene UUID, solicitud, etapa, contador de reparaciones, revisión, fechas y el último resultado por rol. `accepted_artifacts` identifica únicamente artefactos aceptados por la validación. `ProjectEvent` contiene UUID del proyecto, secuencia, fecha, tipo, etapa y datos JSON. La secuencia es local al proyecto y empieza en 0.
+- Etapas de trabajo: `researching`, `designing`, `building`, `validating`, `repairing`. Estados de proyecto restantes: `queued`, `completed`, `failed`, `cancelled`.
+
+## Ejemplos para el runtime
+
+```python
+from uuid import uuid4
+
+from timba.contracts import (
+    ErrorCode, Failure, ModelProvider, ModelRequest, RuntimeFailure, ValidationResult,
+)
+
+request = ModelRequest(
+    operation_id=uuid4(), prompt="Resume la evidencia disponible.", timeout_seconds=30
+)
+
+def invoke(provider: ModelProvider):
+    return provider.generate(request)
+
+quota_failure = RuntimeFailure(
+    Failure(code=ErrorCode.QUOTA_EXHAUSTED, message="Cuota agotada.", retryable=True)
+)
+rejected = ValidationResult(
+    passed=False, repairable=True, checks=["No se verificó el cálculo esperado."]
+)
+```

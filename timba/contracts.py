@@ -1,0 +1,231 @@
+"""Contratos públicos entre el núcleo y el runtime de Timba."""
+
+from enum import StrEnum
+from typing import Annotated, Protocol, runtime_checkable
+from uuid import UUID
+
+from pydantic import (
+    AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, JsonValue,
+    StringConstraints, model_validator,
+)
+
+Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+Timeout = Annotated[float, Field(gt=0, le=3600, allow_inf_nan=False)]
+RepairCount = Annotated[int, Field(ge=0, le=2)]
+
+
+def finite_json_data(value: dict[str, JsonValue]) -> dict[str, JsonValue]:
+    """Reject non-standard JSON before crossing a persistence boundary."""
+    import json
+
+    json.dumps(value, allow_nan=False)
+    return value
+
+
+JsonData = Annotated[dict[str, JsonValue], AfterValidator(finite_json_data)]
+
+
+class Contract(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ErrorCode(StrEnum):
+    UNAVAILABLE = "unavailable"
+    QUOTA_EXHAUSTED = "quota_exhausted"
+    TIMEOUT = "timeout"
+    INVALID_INPUT = "invalid_input"
+    INVALID_OUTPUT = "invalid_output"
+    CANCELLED = "cancelled"
+    EXECUTION_FAILED = "execution_failed"
+    VALIDATION_FAILED = "validation_failed"
+
+
+class Failure(Contract):
+    code: ErrorCode
+    message: Text
+    retryable: bool = False
+
+
+class RuntimeFailure(Exception):
+    """Expected infrastructure failure with a message safe for clients."""
+
+    def __init__(self, failure: Failure):
+        self.failure = failure
+        super().__init__(failure.message)
+
+
+class ModelRequest(Contract):
+    operation_id: UUID
+    prompt: Text
+    model_hint: Text | None = None
+    timeout_seconds: Timeout = 60
+
+
+class ModelResponse(Contract):
+    text: Text
+    provider: Text
+    model: Text
+
+
+class SearchRequest(Contract):
+    operation_id: UUID
+    query: Text
+    limit: Annotated[int, Field(ge=1, le=50)] = 10
+    timeout_seconds: Timeout = 30
+
+
+class SearchHit(Contract):
+    title: Text
+    url: Text
+    excerpt: str = ""
+
+
+class SearchResponse(Contract):
+    hits: list[SearchHit] = Field(default_factory=list)
+
+
+class BuildRequest(Contract):
+    operation_id: UUID
+    project_id: UUID
+    specification: JsonData
+    previous_artifacts: list[Text] = Field(default_factory=list)
+    timeout_seconds: Timeout = 600
+
+
+class BuildResponse(Contract):
+    artifact_refs: Annotated[list[Text], Field(min_length=1)]
+
+
+class TestRequest(Contract):
+    operation_id: UUID
+    project_id: UUID
+    artifact_refs: Annotated[list[Text], Field(min_length=1)]
+    timeout_seconds: Timeout = 300
+
+
+class ValidationResult(Contract):
+    passed: bool
+    repairable: bool = False
+    checks: list[Text] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid_outcome(self):
+        if self.passed and self.repairable:
+            raise ValueError("A passing validation cannot require repair")
+        return self
+
+
+@runtime_checkable
+class ModelProvider(Protocol):
+    def generate(self, request: ModelRequest) -> ModelResponse: ...
+
+
+@runtime_checkable
+class SearchProvider(Protocol):
+    def search(self, request: SearchRequest) -> SearchResponse: ...
+
+
+@runtime_checkable
+class BuildRunner(Protocol):
+    def build(self, request: BuildRequest) -> BuildResponse: ...
+
+
+@runtime_checkable
+class TestRunner(Protocol):
+    def test(self, request: TestRequest) -> ValidationResult: ...
+
+
+class Stage(StrEnum):
+    QUEUED = "queued"
+    RESEARCHING = "researching"
+    DESIGNING = "designing"
+    BUILDING = "building"
+    VALIDATING = "validating"
+    REPAIRING = "repairing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class AgentRole(StrEnum):
+    RESEARCHER = "researcher"
+    ARCHITECT = "architect"
+    BUILDER = "builder"
+    VALIDATOR = "validator"
+    REPAIRER = "repairer"
+
+
+STAGE_ROLE = {
+    Stage.RESEARCHING: AgentRole.RESEARCHER,
+    Stage.DESIGNING: AgentRole.ARCHITECT,
+    Stage.BUILDING: AgentRole.BUILDER,
+    Stage.VALIDATING: AgentRole.VALIDATOR,
+    Stage.REPAIRING: AgentRole.REPAIRER,
+}
+TERMINAL_STAGES = frozenset({Stage.COMPLETED, Stage.FAILED, Stage.CANCELLED})
+
+
+class AgentTask(Contract):
+    operation_id: UUID
+    project_id: UUID
+    stage: Stage
+    brief: Text
+    attempt: RepairCount = 0
+    inputs: JsonData = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def valid_stage(self):
+        if self.stage not in STAGE_ROLE:
+            raise ValueError("Stage does not dispatch an agent")
+        if self.stage == Stage.REPAIRING and self.attempt == 0:
+            raise ValueError("Repair attempts start at 1")
+        return self
+
+    @property
+    def role(self) -> AgentRole:
+        return STAGE_ROLE[self.stage]
+
+
+class AgentResult(Contract):
+    operation_id: UUID
+    role: AgentRole
+    ok: bool
+    outputs: JsonData = Field(default_factory=dict)
+    artifact_refs: list[Text] = Field(default_factory=list)
+    validation: ValidationResult | None = None
+    error: Failure | None = None
+
+    @model_validator(mode="after")
+    def valid_outcome(self):
+        if self.ok:
+            if self.error is not None:
+                raise ValueError("Successful results cannot have an error")
+            if (self.role == AgentRole.VALIDATOR) != (self.validation is not None):
+                raise ValueError("Only a successful validator supplies validation")
+            if self.role in {AgentRole.BUILDER, AgentRole.REPAIRER} and not self.artifact_refs:
+                raise ValueError("A successful build or repair must return artifact references")
+        elif self.error is None or self.outputs or self.artifact_refs or self.validation is not None:
+            raise ValueError("Failed results must contain only error information")
+        return self
+
+
+class ProjectState(Contract):
+    id: UUID
+    brief: Text
+    stage: Stage = Stage.QUEUED
+    repairs: RepairCount = 0
+    revision: Annotated[int, Field(ge=0)] = 0
+    created_at: AwareDatetime
+    updated_at: AwareDatetime
+    results: dict[AgentRole, AgentResult] = Field(default_factory=dict)
+    accepted_artifacts: list[Text] = Field(default_factory=list)
+    error: Failure | None = None
+
+
+class ProjectEvent(Contract):
+    project_id: UUID
+    sequence: Annotated[int, Field(ge=0)]
+    recorded_at: AwareDatetime
+    kind: Text
+    stage: Stage
+    data: JsonData = Field(default_factory=dict)
