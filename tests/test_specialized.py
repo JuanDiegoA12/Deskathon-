@@ -141,10 +141,12 @@ def test_each_model_role_passes_its_configured_timeout(tmp_path):
 def test_analyst_stops_before_search_when_an_indispensable_fact_is_missing(tmp_path):
     model = Model(analysis(requirements=[], missing_indispensable=["Período fiscal"]))
     search = Search()
-    result, _ = execute(tmp_path, model, search)
+    result, _ = execute(tmp_path, model, search, brief="Crea una CLI. Falta definir el período fiscal para aplicar sus reglas.")
     assert result.stage == Stage.FAILED
     assert result.error.code == ErrorCode.INVALID_INPUT
-    assert result.results[AgentRole.ANALYST].outputs["missing_indispensable"] == ["Período fiscal"]
+    assert result.results[AgentRole.ANALYST].outputs["missing_indispensable"] == [
+        "el período fiscal. Se necesita para aplicar sus reglas.",
+    ]
     assert not search.requests
 
 
@@ -662,7 +664,7 @@ def test_phase5b_analyst_response_is_reconciled_before_research(tmp_path):
     )
     result = project.results[AgentRole.ANALYST].outputs
     assert result["required_format"] == "cli"
-    assert result["input_formats"] == ["csv"] and result["output_formats"] == ["json"]
+    assert result["input_formats"] == ["texto csv"] and result["output_formats"] == ["json"]
     assert result["csv_export"] is False
     assert {"README", "timba.json"} <= set(result["deliverables"])
     assert result["acceptance_criteria"] == ["ATS_RECONCILIACION"]
@@ -683,7 +685,7 @@ def test_analysis_preserves_deliverables_and_a_genuine_upload_requirement(tmp_pa
     output = project.results[AgentRole.ANALYST].outputs
     assert output["deliverables"] == ["README", "settings.yaml"]
     assert output["acceptance_criteria"] == ["CFG01"]
-    assert output["missing_indispensable"] == ["Contrato firmado"]
+    assert output["missing_indispensable"] == ["el contrato firmado. La solicitud lo exige para definir el proyecto."]
     assert project.stage == Stage.FAILED and events[-1].kind == "requirements_incomplete"
     assert not search.requests
 
@@ -700,10 +702,10 @@ def test_format_of_input_cannot_override_explicit_output():
 
 def test_synthetic_input_does_not_require_real_samples():
     out = _run_analysis(
-        "Crea una CLI que recibe CSV. Usa datos sintéticos. Devuelve JSON.",
+        "Crea una CLI que recibe CSV. Usa datos sintéticos. Devuelve JSON. Falta definir el período fiscal.",
         analysis(missing_indispensable=["Archivos CSV reales", "Período fiscal"]),
     )
-    assert out["missing_indispensable"] == ["Período fiscal"]
+    assert out["missing_indispensable"] == ["el período fiscal. La solicitud lo exige para definir el proyecto."]
     assert out["input_formats"] == ["csv"] and out["output_formats"] == ["json"]
 
 
@@ -712,7 +714,7 @@ def test_synthetic_input_does_not_cancel_an_explicit_real_input():
         "Crea una CLI para procesar datos sintéticos. El usuario debe adjuntar los archivos CSV reales para calibrar los nombres.",
         analysis(missing_indispensable=["Archivos CSV reales"]),
     )
-    assert out["missing_indispensable"] == ["Archivos CSV reales"]
+    assert out["missing_indispensable"] == ["los archivos CSV reales. Se necesita para calibrar los nombres."]
 
 
 def test_same_filename_can_be_required_from_user_and_delivered():
@@ -721,19 +723,22 @@ def test_same_filename_can_be_required_from_user_and_delivered():
         analysis(missing_indispensable=["config.yaml"], delegated_decisions=["Método de validación"]),
     )
     assert out["deliverables"] == ["config.yaml"]
-    assert out["missing_indispensable"] == ["config.yaml"]
-    assert out["delegated_decisions"] == ["Método de validación"]
+    assert out["missing_indispensable"] == ["config.yaml como plantilla. La solicitud lo exige para definir el proyecto."]
+    assert out["delegated_decisions"] == ["elige cómo validarlo."]
 
 
 def test_ambiguous_output_and_scoped_missing_fact_are_preserved():
     out = _run_analysis(
-        "Crea una CLI. Incluye README. Devuelve JSON o CSV según convenga.",
+        "Crea una CLI. Incluye README. Devuelve JSON o CSV según convenga. "
+        "Falta definir el protocolo de instalación del README para documentar el arranque.",
         analysis(missing_indispensable=["Falta definir el protocolo de instalación del README"],
                  output_formats=["csv"], csv_export=True, constraints=["Ejecución local"]),
     )
     assert out["output_formats"] == ["csv"] and out["csv_export"] is True
     assert out["constraints"] == ["Ejecución local"]
-    assert out["missing_indispensable"] == ["Falta definir el protocolo de instalación del README"]
+    assert out["missing_indispensable"] == [
+        "el protocolo de instalación del README. Se necesita para documentar el arranque.",
+    ]
 
 
 def test_catalog_and_input_references_are_not_artifact_requests():
@@ -743,16 +748,18 @@ def test_catalog_and_input_references_are_not_artifact_requests():
     )
     assert out["required_format"] is None and out["deliverables"] == []
     assert out["acceptance_criteria"] == []
-    assert out["missing_indispensable"] == ["config.yaml", "CFG01"]
+    assert out["missing_indispensable"] == []
 
 
 def test_negated_outputs_and_deliverables_do_not_remove_missing_inputs():
     out = _run_analysis(
-        "Crea una CLI que recibe CSV. No exportes CSV. No incluyas config.yaml.",
+        "Crea una CLI que recibe CSV. No exportes CSV. No incluyas config.yaml. "
+        "El usuario debe aportar config.yaml para seleccionar las columnas.",
         analysis(output_formats=["json"], missing_indispensable=["config.yaml"]),
     )
     assert out["input_formats"] == ["csv"] and out["output_formats"] == ["json"]
-    assert out["deliverables"] == [] and out["missing_indispensable"] == ["config.yaml"]
+    assert out["deliverables"] == []
+    assert out["missing_indispensable"] == ["config.yaml. Se necesita para seleccionar las columnas."]
 
 
 def test_indirect_csv_export_keeps_the_security_requirement():
@@ -769,21 +776,21 @@ def test_synthetic_permission_preserves_required_upload_without_an_explicit_subj
         "Crea una CLI. Usa datos sintéticos. Es imprescindible adjuntar los archivos CSV reales para definir las columnas.",
         analysis(missing_indispensable=["Archivos CSV reales"]),
     )
-    assert out["missing_indispensable"] == ["Archivos CSV reales"]
+    assert out["missing_indispensable"] == ["los archivos CSV reales. Se necesita para definir las columnas."]
 
 
 def test_incorrect_input_classification_does_not_duplicate_a_deliverable():
     out = _run_analysis(
-        "Crea una CLI. Incluye README y settings.yaml. Usa datos sintéticos.",
+        "Crea una CLI. Incluye README y settings.yaml. Usa datos sintéticos. Ya aporté las reglas de redondeo.",
         analysis(user_inputs=["README", "settings.yaml", "Reglas de redondeo"],
                  missing_indispensable=["Faltan los archivos CSV sintéticos"]),
     )
     assert out["deliverables"] == ["README", "settings.yaml"]
-    assert out["user_inputs"] == ["Reglas de redondeo"]
+    assert out["user_inputs"] == ["las reglas de redondeo"]
     assert out["missing_indispensable"] == []
 
 
-def test_requested_tests_and_explicit_filename_resolve_only_their_own_reference():
+def test_requested_tests_and_source_code_are_not_user_dependencies():
     out = _run_analysis(
         "Crea una CLI para procesar informes. Usa app.py y recibe JSON. Incluye pruebas y README.",
         analysis(deliverables=["app.py"], missing_indispensable=[
@@ -791,7 +798,7 @@ def test_requested_tests_and_explicit_filename_resolve_only_their_own_reference(
         ]),
     )
     assert "pruebas" in out["deliverables"]
-    assert out["missing_indispensable"] == ["Falta el contenido del archivo app.py"]
+    assert out["missing_indispensable"] == []
 
 
 def test_requested_tests_do_not_replace_test_material_that_user_must_provide():
@@ -800,7 +807,7 @@ def test_requested_tests_do_not_replace_test_material_that_user_must_provide():
         analysis(missing_indispensable=["Pruebas", "README"]),
     )
     assert "pruebas" in out["deliverables"]
-    assert out["missing_indispensable"] == ["Pruebas"]
+    assert out["missing_indispensable"] == ["las pruebas de referencia. La solicitud lo exige para definir el proyecto."]
 
 
 @pytest.mark.parametrize(("raw", "expected"), [
@@ -842,3 +849,141 @@ def test_missing_catalog_id_cannot_be_filled_by_the_architect_adapter(tmp_path):
     assert result.error.code == ErrorCode.VALIDATION_FAILED
     assert "CONTROL02" in result.error.message and not build.requests
     assert events[-1].kind == "design_rejected"
+
+
+_PHASE6A_BRIEF = """Necesito una herramienta de línea de comandos en Python que reciba en --csv el texto CSV con columnas clave,importe y devuelva en JSON cuántas veces aparecen las claves repetidas.
+Conserva los ceros iniciales, cuenta todas las apariciones y rechaza entradas inválidas.
+Entrega app.py, tests/test_app.py y README.md.
+Usa solo la biblioteca estándar en la aplicación y procesa datos sintéticos, sin llamar a servicios externos."""
+
+
+def test_phase6a_replays_sqlite_analysis_and_reaches_research(tmp_path):
+    from pathlib import Path
+
+    record = json.loads(Path(__file__).with_name("fixtures").joinpath("analysis_phase6a.json").read_text())
+    evidence = record["analyst"]
+    assert evidence["operation_id"] == "20e98716-63cb-57eb-a437-7ebd80bf9148" and evidence["ok"]
+    # The stored envelope includes required_format, added by the core after the model boundary.
+    draft = {key: value for key, value in evidence["outputs"].items() if key != "required_format"}
+    search, build = Search(), Build()
+    model = Model(draft, {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}, blueprint("cli"))
+    project, events = execute(tmp_path, model, search, brief=_PHASE6A_BRIEF, build=build)
+    out = project.results[AgentRole.ANALYST].outputs
+    assert project.stage == Stage.COMPLETED, (project.error, out["missing_indispensable"])
+    assert any(event.stage == Stage.RESEARCHING for event in events) and search.requests
+    assert out["missing_indispensable"] == []
+    assert out["required_format"] == "cli"
+    assert out["deliverables"] == ["app.py", "tests/test_app.py", "README.md"]
+    assert out["input_formats"] == ["texto csv"] and out["output_formats"] == ["json"]
+    assert not out["csv_export"] and out["delegated_decisions"] == []
+    assert any("--csv" in item and "texto" in item.casefold() for item in out["requirements"])
+    assert all(item in out["requirements"] for item in draft["requirements"][1:])
+    assert "archivo csv" not in " ".join(out["requirements"] + out["acceptance_criteria"]).casefold()
+    assert build.requests[0].specification["user_requirements"]["input_formats"] == ["texto csv"]
+
+
+def test_future_uploads_and_invented_secrets_do_not_block_a_web_app(tmp_path):
+    brief = (
+        "Crea una aplicación web local. La persona usuaria debe cargar un archivo PDF al usar la aplicación. "
+        "Extrae el título. Elige el diseño de la pantalla."
+    )
+    draft = analysis(missing_indispensable=["Archivo PDF", "Credenciales OAuth", "Contrato firmado"],
+                     delegated_decisions=["Decidir si se extrae el título"])
+    search = Search()
+    plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
+    project, _ = execute(tmp_path, Model(draft, plan, blueprint("web_app")), search, brief=brief)
+    out = project.results[AgentRole.ANALYST].outputs
+    assert out["missing_indispensable"] == []
+    assert out["delegated_decisions"] == ["Elige el diseño de la pantalla."]
+    assert project.stage == Stage.COMPLETED
+
+
+def test_required_template_before_design_still_blocks_and_explains_why(tmp_path):
+    brief = (
+        "Crea una extensión del navegador. El usuario debe adjuntar la plantilla de etiquetas "
+        "para reproducir el orden exacto de sus campos."
+    )
+    project, events = execute(tmp_path, Model(analysis(
+        missing_indispensable=["Plantilla de etiquetas", "Contrato firmado"],
+    )), Search(), brief=brief)
+    missing, = project.results[AgentRole.ANALYST].outputs["missing_indispensable"]
+    assert "plantilla de etiquetas" in missing.casefold()
+    assert "reproducir el orden exacto" in missing
+    assert project.stage == Stage.FAILED and events[-1].kind == "requirements_incomplete"
+
+
+def test_a_prerequisite_already_supplied_is_not_requested_again():
+    out = _run_analysis(
+        "Crea un script. Usa la plantilla de etiquetas dada. Ya adjunté la plantilla de etiquetas. "
+        "El usuario debe proporcionar la plantilla de etiquetas para reproducir el orden exacto.",
+        analysis(missing_indispensable=["Plantilla de etiquetas"]),
+    )
+    assert out["missing_indispensable"] == []
+
+
+@pytest.mark.parametrize(("brief", "claims", "expected"), [
+    ("Crea una CLI. Es imprescindible adjuntar el contrato firmado antes de diseñar.", [], "contrato firmado"),
+    ("Crea una CLI. El período fiscal es por confirmar. Falta definir el período fiscal antes de diseñar.",
+     [], "período fiscal"),
+    ("Crea un script. Falta adjuntar config.yaml como referencia antes de diseñar. Entrega config.yaml.",
+     [], "config.yaml"),
+    ("Crea una extensión. Ya adjunté una plantilla de etiquetas de ejemplo. "
+     "Falta adjuntar la plantilla de etiquetas para reproducir el orden real de los campos.",
+     [], "orden real"),
+    ("Crea una CLI. Para poder diseñarla necesitamos que adjuntes el contrato firmado.", [], "contrato firmado"),
+    ("Crea una CLI. No se puede diseñar sin la especificación de la impresora.", [], "especificación de la impresora"),
+    ("Crea una CLI. Para usar la herramienta el usuario debe cargar el archivo ZIP.", ["Archivo ZIP"], None),
+    ("Crea un script. Adjunto config.yaml y el contrato firmado. "
+     "El usuario debe aportar el contrato firmado para verificar los campos.", ["Contrato firmado"], None),
+    ("Crea un script. Falta el contrato firmado pero podemos usar uno sintético para el diseño.", [], None),
+    ("Crea un script. Falta README. Entrega README. Queda pendiente por generar el manual.", [], None),
+    ("Crea una CLI. Antes de diseñar, es imprescindible definir el tipo de autenticación. "
+     "El usuario debe proporcionar las credenciales OAuth en producción.",
+     ["Tipo de autenticación", "Credenciales OAuth"], "tipo de autenticación"),
+])
+def test_dependency_evidence_distinguishes_absence_supply_and_runtime(brief, claims, expected):
+    out = _run_analysis(brief, analysis(missing_indispensable=claims))
+    if expected:
+        missing, = out["missing_indispensable"]
+        assert expected in missing
+    else:
+        assert out["missing_indispensable"] == []
+
+
+def test_unsupported_only_claim_preserves_original_functional_brief():
+    brief = "Crea una extensión que traduzca el texto seleccionado."
+    out = _run_analysis(brief, analysis(requirements=[], missing_indispensable=["Contrato firmado"]))
+    assert out["requirements"] == [brief]
+    assert out["missing_indispensable"] == []
+
+
+def test_text_flag_stays_separate_from_output_and_other_flags():
+    out = _run_analysis(
+        "Crea una CLI que reciba en --raw el texto XML y use --verbose para diagnóstico. Exporta XML.",
+        analysis(requirements=["Recibe un archivo XML", "Exporta un archivo XML"],
+                 acceptance_criteria=["La ruta al archivo XML es obligatoria"]),
+    )
+    assert out["requirements"] == ["Recibe un texto XML mediante --raw", "Exporta un archivo XML"]
+    assert out["acceptance_criteria"] == ["La entrada de texto XML mediante --raw es obligatoria"]
+    assert out["input_formats"] == ["texto xml"] and out["output_formats"] == ["xml"]
+
+
+def test_optional_csv_output_remains_in_the_security_profile_inputs():
+    out = _run_analysis(
+        "Crea una CLI que emita JSON por stdout. El operador también puede exportar CSV opcionalmente.",
+        analysis(output_formats=["json", "csv"], csv_export=True),
+    )
+    assert out["output_formats"] == ["json", "csv"]
+    assert out["csv_export"] is True
+
+
+def test_artifact_description_supplied_values_and_explicit_choice_are_preserved():
+    out = _run_analysis(
+        "Crea una CLI. Entrega README.md. Debe incluir ejemplos de ejecución. "
+        "Las reglas de redondeo se indican abajo: usa dos decimales. "
+        "Determina el total de las facturas. Puedes elegir el algoritmo.",
+        analysis(deliverables=["README.md: ejemplos de ejecución"]),
+    )
+    assert out["deliverables"] == ["README.md"] and "README.md: ejemplos de ejecución" in out["requirements"]
+    assert out["user_inputs"] == ["Las reglas de redondeo se indican abajo: usa dos decimales"]
+    assert out["delegated_decisions"] == ["Puedes elegir el algoritmo."]

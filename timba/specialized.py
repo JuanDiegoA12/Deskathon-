@@ -292,8 +292,25 @@ class Analyst:
         )
         explicit = explicit_requirements(task.brief)
         data = analysis.model_dump()
-        data["deliverables"] = _merge_observed(explicit.deliverables, analysis.deliverables, 20)
-        data["acceptance_criteria"] = _merge_observed(explicit.criteria, analysis.acceptance_criteria, 20)
+        names = {item.casefold(): item for item in explicit.deliverables}
+        described_artifacts = []
+        artifact_requirements = []
+        for item in analysis.deliverables:
+            name, _, description = item.partition(":")
+            known = names.get(name.strip(" `").casefold())
+            described_artifacts.append(known or item)
+            if known and description.strip() and description.strip().casefold() in task.brief.casefold():
+                artifact_requirements.append(item)
+        data["deliverables"] = _merge_observed(explicit.deliverables, described_artifacts, 20)
+        criteria = [explicit.correct_text_input(item) for item in analysis.acceptance_criteria]
+        data["acceptance_criteria"] = _merge_observed(explicit.criteria, criteria, 20)
+        data["requirements"] = [explicit.correct_text_input(item) for item in analysis.requirements]
+        requirements = data["requirements"]
+        requirements.extend(artifact_requirements[:30 - len(requirements)])
+        if explicit.synthetic_samples and len(requirements) < 30 and not any("sintétic" in item.casefold() for item in requirements):
+            requirements.append("Usar datos sintéticos autorizados.")
+        data["user_inputs"] = list(explicit.supplied_inputs[:20])
+        data["delegated_decisions"] = list(explicit.delegated_decisions[:12])
         data["input_formats"] = list(explicit.input_formats) or analysis.input_formats
         data["output_formats"] = list(explicit.output_formats) or analysis.output_formats
         csv_deliverable = any(item.casefold().endswith(".csv") for item in explicit.deliverables)
@@ -303,11 +320,13 @@ class Analyst:
             data["csv_export"] = analysis.csv_export or csv_deliverable or any(
                 item.casefold() == "csv" for item in analysis.output_formats
             )
-        for field in ("user_inputs", "missing_indispensable"):
-            data[field] = [item for item in data[field] if not explicit.contradicts_missing(item)]
-        return _result(task, outputs=Analysis(
+        data["missing_indispensable"] = explicit.grounded_missing(analysis.missing_indispensable)
+        if not (data["requirements"] or data["deliverables"] or data["missing_indispensable"]):
+            data["requirements"] = [task.brief]
+        normalized = Analysis(
             **data, required_format=explicit_format(task.brief),
-        ).model_dump(mode="json"))
+        )
+        return _result(task, outputs=normalized.model_dump(mode="json"))
 
 
 def _source_url(value: str) -> str | None:

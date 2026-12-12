@@ -1,5 +1,12 @@
 # Progreso
 
+## Fase 6A · Corrección del Analista
+
+- Juan confirmó el preflight en Fedora. En la primera ejecución real de `CSV_DUPLICADOS`, el proyecto `dd307e47-868b-4141-82ef-4edeb611beeb` terminó en `failed` con `requirements_incomplete` e `invalid_input`. AG01 registró `ok=true` para `20e98716-63cb-57eb-a437-7ebd80bf9148`. El Investigador y las etapas posteriores no se ejecutaron.
+- La respuesta de SQLite se conserva íntegra en `tests/fixtures/analysis_phase6a.json`. El primer supuesto faltante repetía un ejemplo del prompt y el segundo reformulaba el ejemplo de entregables. El replay anterior a la corrección reprodujo el bloqueo, pues la normalización solo descartaba contradicciones reconocidas y dejaba que afirmaciones no sustentadas llegaran al orquestador.
+- El prompt pasó de 808 a 618 bytes. AG01 conserva requisitos, sus entregables y decisiones explícitas, distingue texto de archivos y mantiene entrada y salida separadas. El replay reconoce `--csv` como texto y JSON como salida y llega al Investigador. Se conservan los bloqueos por dependencias reales, la exportación CSV opcional y sus controles de seguridad, los cuatro puertos y los catálogos de aceptación.
+- Verificación con dobles y pruebas locales. Pasaron 480 pruebas Python y dos de Node, con tres integraciones reales optativas omitidas. Queda pendiente repetir la demo con un proyecto nuevo en Fedora tras publicar esta corrección. [Procedimiento](docs/DEMO.md#arranque-en-fedora).
+
 ## Fase 6 · CSV_DUPLICADOS y reparación sintáctica
 
 - La demo selecciona exclusivamente `CSV_DUPLICADOS`. El operador controla 11 sondas sintéticas con observaciones de proceso y resultados explícitos. El plan M11 conserva sus entradas y oráculos en SQLite. El Desarrollador solo recibe el contrato público. ATS conserva su propio catálogo y sus archivos.

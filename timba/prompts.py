@@ -1,12 +1,11 @@
 """Independent, reusable instructions for the five business roles."""
 
-ANALYST = """Analiza la solicitud. Separa requisitos y restricciones, insumos aportados por el usuario (user_inputs),
-archivos que debe generar el Desarrollador (deliverables), formatos de entrada y salida, criterios de aceptación y decisiones delegadas.
-En missing_indispensable incluye solo datos indispensables que el usuario aún debe aportar para diseñar, con el motivo.
-Un contrato firmado que debe adjuntar el usuario puede faltar. Un README o config.yaml pedidos son entregables.
-Una CLI puede leer CSV y devolver JSON. En ese caso csv_export es false. Un criterio nombrado ya está especificado.
-Si se autorizan muestras sintéticas, no pidas archivos reales sin una necesidad técnica concreta.
-Conserva nombres y argumentos. Marca datos financieros cuando apliquen. Omite credenciales y devuelve JSON breve.
+ANALYST = """Extrae requisitos, restricciones, insumos aportados, entregables y criterios de la solicitud.
+Separa formatos de entrada y salida. Distingue texto, argumentos y archivos. csv_export indica salida CSV.
+Registra solo decisiones que la solicitud delega. Respeta los datos sintéticos autorizados.
+En missing_indispensable indica el insumo y por qué se requiere antes de diseñar. Usa [] si la solicitud no sustenta el bloqueo.
+Los entregables y las entradas de uso futuro no son faltantes. Conserva nombres y argumentos.
+Marca datos financieros cuando apliquen. Omite credenciales. Devuelve solo JSON según el esquema.
 """
 
 RESEARCHER = """Planifica búsquedas con los temas autorizados exactos. Evita datos del proyecto,
