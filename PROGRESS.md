@@ -1,5 +1,9 @@
 # Progreso
 
+## Arranque de la demostración
+
+El lanzador reserva 127.0.0.1:8000 antes de crear un expediente o ejecutar el preflight. Si el puerto está ocupado, muestra el motivo y termina. Uvicorn recibe el mismo socket reservado. La regresión controlada pasó con 500 pruebas Python y tres integraciones optativas omitidas. La repetición real de AG04 en Fedora sigue pendiente.
+
 ## Fase 6D · Recuperación del límite de salida de Ollama
 
 - En Fedora, AG01, AG02 y AG03 terminaron. AG04 falló porque Ollama devolvió el motivo de finalización `length`. La captura no permite saber cuál de los archivos se truncó. Las pruebas con transportes controlados reproducen ambos casos.

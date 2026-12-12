@@ -22,18 +22,15 @@ export TIMBA_FINAL_PROBES_FACTORY=tests.acceptance.csv_duplicates_probes:csv_dup
 export TIMBA_RUNTIME_FACTORY=timba.final_demo:create_runtime
 export TIMBA_M05_DOCKER_IMAGE
 
-demo_dir="$(mktemp -d "$HOME/timba-fase6-XXXXXXXX")"
-demo_dir="$(cd -- "$demo_dir" && pwd -P)"
-export TIMBA_DB="$demo_dir/proyectos.sqlite3"
-export TIMBA_M05_ARTIFACT_ROOT="$demo_dir/artefactos"
-mkdir -m 700 -- "$TIMBA_M05_ARTIFACT_ROOT"
-printf 'Expediente local de la demo %s\n' "$demo_dir"
-
-"$python" -B - <<'PY'
+exec "$python" -B -u - <<'PYTHON'
+import logging
+import secrets
 import os
 import re
 import tempfile
+import uvicorn
 from pathlib import Path
+from timba.demo_listener import reserve_listener
 from time import monotonic
 from uuid import uuid4
 
@@ -45,7 +42,13 @@ from timba.runtime.models import Ollama
 from timba.runtime.sandbox import DockerSandbox
 from timba.storage import SQLiteStore
 
-root = Path(os.environ["TIMBA_M05_ARTIFACT_ROOT"])
+listener = reserve_listener()
+demo_dir = Path(tempfile.mkdtemp(prefix="timba-fase6-", dir=Path.home())).resolve()
+os.environ["TIMBA_DB"] = str(demo_dir / "proyectos.sqlite3")
+root = demo_dir / "artefactos"
+root.mkdir(mode=0o700)
+os.environ["TIMBA_M05_ARTIFACT_ROOT"] = str(root)
+print(f"Expediente local de la demo {demo_dir}")
 image = os.environ["TIMBA_M05_DOCKER_IMAGE"]
 sandbox_code = """
 import errno
@@ -119,18 +122,15 @@ except RuntimeFailure as error:
     raise SystemExit(f"Preflight detenido ({error.failure.code}): {error.failure.message}") from None
 except (OSError, ValueError) as error:
     raise SystemExit(f"Preflight detenido: {error}") from None
-PY
 
-"$python" -B -c 'from secrets import token_urlsafe; print(token_urlsafe(32))' > "$demo_dir/token"
-IFS= read -r TIMBA_API_TOKEN < "$demo_dir/token"
-export TIMBA_API_TOKEN
-printf 'Preflight aprobado con costo de API USD 0.\n'
-printf 'Abre http://127.0.0.1:8000 e introduce el token del archivo privado %s/token\n' "$demo_dir"
-exec "$python" -B -c '
-import logging
-import uvicorn
-
+token = secrets.token_urlsafe(32)
+(demo_dir / "token").write_text(token + "\n", encoding="ascii")
+os.environ["TIMBA_API_TOKEN"] = token
+print("Preflight aprobado con costo de API USD 0.")
+print(f"Abre http://127.0.0.1:8000 e introduce el token del archivo privado {demo_dir}/token")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-uvicorn.run("timba.runtime.deployment:create_app", factory=True, host="127.0.0.1",
-            port=8000, proxy_headers=False, limit_concurrency=16, workers=1, access_log=False)
-'
+config = uvicorn.Config("timba.runtime.deployment:create_app", factory=True, host="127.0.0.1",
+                        port=8000, proxy_headers=False, limit_concurrency=16, workers=1, access_log=False)
+with listener:
+    uvicorn.Server(config).run(sockets=[listener])
+PYTHON
