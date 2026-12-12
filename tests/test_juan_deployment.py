@@ -207,3 +207,67 @@ def test_system_policy_is_readable_with_restrictive_umask(tmp_path, monkeypatch)
         assert executor._run(["--probe"], None, monotonic() + 5, None).exit_code == 0
     finally:
         os.umask(umask)
+
+
+def test_explicit_local_deployment_keeps_real_ats_gates_and_no_external_ports(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from timba.contracts import SearchResponse
+    from timba.runtime import deployment
+    from tests.acceptance.ats_probes import ats_probes
+
+    monkeypatch.setenv("TIMBA_DB", str(tmp_path / "phase5.sqlite3"))
+    monkeypatch.setenv("TIMBA_M05_ARTIFACT_ROOT", str(tmp_path))
+    monkeypatch.setenv("TIMBA_M05_DOCKER_IMAGE", "sha256:" + "a" * 64)
+    monkeypatch.setenv("TIMBA_M05_PUBLIC_TOPICS", "conciliación contable,CSV")
+    monkeypatch.setenv("TIMBA_M05_SEARCH_ENDPOINT", "http://127.0.0.1:8888/search")
+    monkeypatch.setenv("TIMBA_M05_SEARCH_LOOPBACK", "true")
+    monkeypatch.setenv("TIMBA_M05_LOCAL_RUNTIME_ID", "ats-ollama-test")
+    monkeypatch.setenv("FREE_ONLY", "true")
+    monkeypatch.setenv("MAX_COST_USD", "0")
+    monkeypatch.setattr(deployment, "create_deployment", lambda: pytest.fail("OpenCode selected"))
+    monkeypatch.setattr(deployment.Ollama, "available", lambda self: True)
+    monkeypatch.setattr(deployment.DockerSandbox, "status",
+                        lambda self: SimpleNamespace(rootless=True, limits_available=True, context="rootless"))
+    monkeypatch.setattr(deployment.DockerSandbox, "_check_image", lambda *args: None)
+    monkeypatch.setattr(deployment.SearxngSearchProvider, "search", lambda *args: SearchResponse(hits=[]))
+
+    runtime = deployment.create_local_runtime()
+    assert runtime.model_is_local and runtime.runners_are_local
+    assert runtime.runtime_id == "ats-ollama-test"
+    assert runtime.model.router.ollama.model == "qwen3:1.7b"
+    assert runtime.model.router.remote == ()
+    assert runtime.build.runner.ollama.model == "qwen2.5-coder:3b"
+    assert runtime.design_coverage.__self__ is runtime.test
+    assert runtime.test.require_security is True
+    assert runtime.test.authorized_probes["cli"]["ats_reconciliacion"] == ats_probes()[0]
+    assert runtime.acceptance_catalog["cli"][0].id == "ATS_RECONCILIACION"
+    assert runtime.artifact_resolver is not None
+
+
+def test_explicit_local_structured_model_passes_core_schema_to_ollama():
+    from uuid import uuid4
+    from timba.contracts import ModelRequest
+    from timba.m05_runtime import LocalJsonModel
+    from timba.runtime.deployment import _StructuredOllama
+    from timba.runtime.models import ModelRouter
+
+    schema = {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"]}
+
+    schema["properties"]["acceptance_criteria"] = {"type": "array"}
+    schema["properties"]["deliverables"] = {"type": "array"}
+
+    def request(method, url, *, timeout, headers, payload):
+        assert (method, url) == ("POST", "http://127.0.0.1:11434/api/chat")
+        assert payload["format"] == schema
+        assert payload["options"]["temperature"] == 0
+        assert payload["keep_alive"] == 0
+        assert json.loads(payload["messages"][-1]["content"]) == {"input": {"subject": "sintético"}}
+        assert len(payload["messages"]) == 1
+        return {"model": "qwen3:1.7b", "done": True, "message": {"content": '{"answer":"válida"}'}}
+
+    model = LocalJsonModel(ModelRouter(_StructuredOllama(request=request)))
+    response = model.generate(ModelRequest(operation_id=uuid4(), prompt=json.dumps(
+        {"input": {"subject": "sintético"}, "response_schema": schema},
+    )))
+    assert response.model == "qwen3:1.7b"
+    assert json.loads(response.text) == {"answer": "válida"}

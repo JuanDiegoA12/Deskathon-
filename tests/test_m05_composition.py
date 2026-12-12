@@ -109,6 +109,7 @@ def test_factory_wires_all_ports_and_rejects_missing_sandbox_limits(tmp_path, mo
     assert runtime.model_is_local and not runtime.runners_are_local
     assert runtime.artifact_resolver is not None
     assert runtime.build.coverage_check == runtime.test.coverage_issues
+    assert runtime.design_coverage.__self__ is runtime.test
     (authorized_criterion,) = runtime.acceptance_catalog["cli"]
     assert authorized_criterion.id == "SALIDA_JSON"
     assert "cases" not in authorized_criterion.model_dump()

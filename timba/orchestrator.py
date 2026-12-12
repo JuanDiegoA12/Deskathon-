@@ -23,9 +23,9 @@ INPUT_ROLES = {
     Stage.ANALYZING: (),
     Stage.RESEARCHING: (AgentRole.ANALYST,),
     Stage.DESIGNING: (AgentRole.ANALYST, AgentRole.RESEARCHER),
-    Stage.BUILDING: (AgentRole.RESEARCHER, AgentRole.ARCHITECT),
+    Stage.BUILDING: (AgentRole.ANALYST, AgentRole.RESEARCHER, AgentRole.ARCHITECT),
     Stage.VALIDATING: (AgentRole.ARCHITECT,),
-    Stage.REPAIRING: (AgentRole.ARCHITECT, AgentRole.VALIDATOR),
+    Stage.REPAIRING: (AgentRole.ANALYST, AgentRole.ARCHITECT, AgentRole.VALIDATOR),
 }
 MAX_REPAIRS = 2
 
@@ -79,6 +79,11 @@ class Orchestrator:
                 if state.stage == Stage.QUEUED:
                     first = Stage.ANALYZING if self.agents.analyst is not None else Stage.RESEARCHING
                     state = self.store.transition(state, first, "stage_started")
+                if state.stage in {Stage.BUILDING, Stage.REPAIRING}:
+                    architect = state.results.get(AgentRole.ARCHITECT)
+                    failure = self._design_failure(state, architect)
+                    if failure:
+                        return self._reject_design(state, architect, failure)
                 while state.stage not in TERMINAL_STAGES:
                     task = _make_task(state)
                     result = self._invoke(task)
@@ -137,6 +142,8 @@ class Orchestrator:
         if result.error is not None:
             if result.error.code == ErrorCode.CANCELLED:
                 return self.store.cancel(state.id)
+            if task.role == AgentRole.ARCHITECT and result.error.code == ErrorCode.VALIDATION_FAILED:
+                return self._reject_design(state, result, result.error)
             changes["error"] = result.error
             data["error_code"] = result.error.code.value
             return self.store.transition(state, Stage.FAILED, "project_failed", data=data, changes=changes)
@@ -147,11 +154,27 @@ class Orchestrator:
             )
             data["error_code"] = ErrorCode.INVALID_INPUT.value
             return self.store.transition(state, Stage.FAILED, "requirements_incomplete", data=data, changes=changes)
+        if task.role == AgentRole.ARCHITECT:
+            failure = self._design_failure(state, result)
+            if failure:
+                return self._reject_design(state, result, failure)
         if result.validation is not None:
             return self._record_validation(state, result.validation, data, changes)
         return self.store.transition(
             state, NEXT_STAGE[state.stage], "stage_completed", data=data, changes=changes
         )
+
+    def _design_failure(self, state: ProjectState, result: AgentResult | None) -> Failure | None:
+        check = self.agents.design_check
+        return check(state, result) if check is not None else None
+
+    def _reject_design(self, state: ProjectState, result: AgentResult | None, failure: Failure) -> ProjectState:
+        data: JsonData = {"role": AgentRole.ARCHITECT.value, "error_code": failure.code.value, "reason": failure.message}
+        changes = {"error": failure}
+        if result is not None:
+            data["operation_id"] = str(result.operation_id)
+            changes["results"] = {**state.results, AgentRole.ARCHITECT: result}
+        return self.store.transition(state, Stage.FAILED, "design_rejected", data=data, changes=changes)
 
     @staticmethod
     def _can_approve(state: ProjectState, recorded: object, validation: ValidationResult) -> bool:

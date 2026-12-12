@@ -1,5 +1,53 @@
 # Progreso
 
+## Fase 5G · Generación ATS modular detenida en el archivo principal
+
+- El constructor local distingue los archivos que solicita al modelo del manifiesto reservado. La modalidad modular explícita obtiene un plan del Blueprint, pide un archivo por inferencia y usa los mecanismos existentes para ensamblar y validar el paquete.
+- Ollama recibió solo la solicitud de `app.py` con `qwen2.5-coder:3b`. Respondió en 341,100 s, con 949 tokens de entrada, 520 de salida, fin `stop` y costo de API USD 0. El JSON era válido, pero el código tenía una llave sin cerrar en la línea 37.
+- El proyecto aislado cerró en `failed`. No hubo segunda inferencia, candidato, reparaciones, pytest del candidato, sondas ATS, Verificador ni ZIP. Se verificó Docker rootless y pasaron 412 pruebas Python y dos JavaScript. [Diagnóstico, evidencia y reproducción](JUAN_PROGRESS.md#fase-5g--generación-modular-del-desarrollador).
+
+## Fase 5F · Presupuesto de Ollama verificado y salida ATS rechazada
+
+- Se conservó el límite por defecto de 1024 tokens y se hizo configurable para desarrollo JSON local. La prueba usó `qwen2.5-coder:3b`, 8192 tokens de contexto, 3072 de salida, hasta 1800 s de inferencia y costo de API USD 0.
+- El único POST terminó en 182,038 s con 1013 tokens de entrada, 141 de salida y fin `stop`. El JSON declaró cuatro archivos con solo marcadores `...` e incluyó `timba.json`, reservado para el manifiesto que escribe Timba. El constructor rechazó la respuesta antes de guardar un candidato.
+- El proyecto aislado cerró en `failed`. No hubo reparaciones, Verificador, pytest del candidato, sondas ATS ni ZIP. El control de Docker rootless y la huella del modelo pasaron. Regresión con 388 pruebas Python y dos JavaScript aprobadas. [Diagnóstico, evidencia y comando exacto](JUAN_PROGRESS.md#fase-5f--presupuesto-del-desarrollador-y-prueba-ats-aislada).
+
+## Fase 5E · Construcción ATS detenida en el Desarrollador
+
+- Se reutilizaron el Blueprint aprobado de la fase 5D y los resultados históricos íntegros de Analista e Investigador. Los dos proyectos de prueba arrancaron en `building` con el runtime real de producción.
+- El primer POST con `qwen2.5-coder:3b` agotó 300 segundos. La recuperación recibió JSON truncado en 469,209 segundos, con 1300 tokens de entrada, 1024 de salida y fin `length`. Los dos proyectos cerraron en `failed`, con costo de API USD 0.
+- Se comprobaron los límites efectivos de Docker rootless. La generación quedó sin candidato, reparaciones, validación, sondas ATS ni ZIP. Pasaron 382 pruebas Python y dos JavaScript. [Procedencia, evidencia y reproducción](JUAN_PROGRESS.md#fase-5e--construcción-y-verificación-ats-aisladas).
+
+## Fase 5D · Blueprint ATS válido en prueba real aislada
+
+- **Diagnóstico y corrección.** El Arquitecto de la ejecución histórica recibió JSON que el puerto pudo leer y Pydantic rechazó. La respuesta original no se conservó. El contrato con catálogo ahora pide solo IDs de criterio y mantiene las definiciones canónicas y la compuerta de cobertura.
+- **Resultado real.** Un solo POST local con Qwen3 y los resultados originales de Analista e Investigador produjo un Blueprint CLI con `ATS_RECONCILIACION`. La compuerta previa aprobó el diseño y el prompt de construcción quedó dentro del presupuesto. Tiempo 113,16 s, 1103 tokens de entrada, 166 de salida, fin `stop` y costo API USD 0.
+- **Verificación.** 377 pruebas Python y dos JavaScript aprobadas. La ejecución de construcción y verificación ATS queda pendiente. [Evidencia y comando](JUAN_PROGRESS.md#fase-5d--arquitecto-aislado-y-compuerta-previa-a-construcción).
+
+## Fase 5C · Requisitos del Analista
+
+- **Corrección.** El Analista separa insumos, entregables, formatos de entrada y salida, criterios y decisiones delegadas. Los requisitos explícitos verificables corrigen contradicciones puntuales. La compuerta sigue bloqueando la información verdaderamente indispensable o pendiente de aclarar.
+- **Evidencia.** 368 pruebas Python y dos JavaScript aprobadas. Qwen3 completó la inferencia aislada con dos falsos faltantes restantes y Coder agotó su plazo. La respuesta original de Qwen3 aprobó las siete comprobaciones al revalidarla offline con el ajuste final.
+- **Pendiente.** Confirmar el ajuste final en vivo antes de repetir la fábrica completa. [Métricas, evidencia y comandos](JUAN_PROGRESS.md#fase-5c--requisitos-del-analista-y-revalidación-aislada).
+
+## Fase 5B · Demostración ATS detenida en análisis
+
+- **Resultado real.** El proyecto `6ab5f7b1-4ba5-4d67-8c56-fa6e5a41eadc` conservó `required_format=cli` y cerró en `failed`. El Analista marcó como ausentes tres requisitos presentes en la solicitud. La inferencia local de `qwen3:1.7b` tardó 99,05 s, con 409 tokens de entrada y 352 de salida. Costo de API USD 0.
+- **Verificación.** Antes de la demo pasaron 354 pruebas Python y dos JavaScript. Docker rootless, la imagen aprobada, Ollama, los modelos instalados y SearXNG pasaron el preflight. El código del panel aceptó el estado exportado `failed`.
+- **Pendiente.** Corregir la clasificación de faltantes y exportación del Analista antes de otra ejecución. La demostración terminó con cero reparaciones, sin candidato ni ZIP. [Causa, evidencia y comando exacto](JUAN_PROGRESS.md#fase-5b--ejecución-real-ats-detenida-en-el-analista).
+
+## Fase 5A · Compuerta de diseño antes de building
+
+- **Corrección.** Timba conserva formatos obligatorios, acota el esquema del Arquitecto al catálogo aplicable y bloquea la transición a `building` si el diseño contradice la solicitud o la cobertura autorizada. El evento `design_rejected` persiste la causa y no consume reparaciones de código.
+- **Verificación.** 354 pruebas Python aprobadas, tres opt-in omitidas y dos pruebas JavaScript aprobadas. La suite determinista confirma la transición de una CLI ATS cubierta y el rechazo de un diseño web incompatible sin invocar al Desarrollador.
+- **Pendiente.** La prueba ATS con inferencia real y las mediciones de rendimiento corresponden a la siguiente ejecución. [Diagnóstico, contratos, medición offline y comando](JUAN_PROGRESS.md#fase-5a--formato-obligatorio-y-validación-antes-de-construir).
+
+## Fase 5 · Primera ejecución ATS con el runtime local
+
+- **Composición.** Selección explícita con `RuntimeBindings`, Qwen3 local para tareas estructuradas, Coder local para construcción, y las compuertas de cobertura y seguridad existentes. OpenCode mantiene su composición principal.
+- **Resultado real.** Tres proyectos registrados en SQLite. Los primeros dos cerraron por timeout del Analista y del Arquitecto, respectivamente. El tercero completó tres agentes y quedó en `failed` cuando la compuerta rechazó el diseño `web_app` sin cobertura ATS. El intento de construcción terminó antes de invocar Coder. No se publicaron artefactos.
+- **Verificación.** 323 pruebas Python y dos JavaScript aprobadas. La exportación terminal se importó con el código real del panel; Deska Desktop queda pendiente. [Evidencia, contrato pendiente y comando exacto](JUAN_PROGRESS.md#fase-5--primera-ejecución-ats-con-el-runtime-local).
+
 ## Fase 4C · Coder local en la prueba de suma
 
 - **Resultado real.** `qwen2.5-coder:3b` aprobó el paquete sintético de suma en la generación inicial. Pytest aprobó una prueba con cuatro aserciones y la sonda independiente aprobó cinco casos en Docker rootless. La construcción tardó 108,44 s y consumió 248 tokens de entrada y 293 de salida. Costo de API USD 0.

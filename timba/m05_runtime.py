@@ -189,7 +189,7 @@ def create_runtime() -> RuntimeBindings:
         source_reader=PublicSourceReader(hosts) if hosts else None,
         model_is_local=True, runners_are_local=False, public_search_topics=topics, runtime_id=runtime_id,
         inference_timeouts=timeouts, acceptance_catalog=test.acceptance_catalog(),
-        security_by_format=test.security_by_format(),
+        security_by_format=test.security_by_format(), design_coverage=test.coverage_issues,
     )
     try:
         search.search(SearchRequest(

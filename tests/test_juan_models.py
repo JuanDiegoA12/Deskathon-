@@ -129,3 +129,26 @@ def test_openrouter_rejects_unverified_paid_price_before_prompt():
             ModelCall(operation_id=uuid4(), prompt="publico", sensitivity="public", external_allowed=True),
         )
     assert error.value.failure.code == ErrorCode.UNAVAILABLE
+
+
+@pytest.mark.parametrize(("text", "reason", "expected"), [
+    ('{"format": "cli",', "stop", "JSON válido"),
+    ('{"format":cli}', "stop", "JSON válido"),
+    ('{"format": "cli",', "length", "límite de tokens"),
+])
+def test_structured_ollama_distinguishes_malformed_output_and_token_limit(text, reason, expected):
+    from timba.m05_runtime import LocalJsonModel
+    from timba.runtime.deployment import _StructuredOllama
+    from timba.runtime.models import ModelRouter
+
+    def request(method, url, **kwargs):
+        assert (method, url) == ("POST", "http://127.0.0.1:11434/api/chat")
+        assert kwargs["payload"]["format"] == {"type": "object"}
+        return {"model": "qwen3:1.7b", "done": True, "done_reason": reason, "message": {"content": text}}
+
+    model = LocalJsonModel(ModelRouter(_StructuredOllama(request=request)))
+    call = ModelRequest(operation_id=uuid4(), prompt='{"response_schema":{"type":"object"},"input":"sintético"}')
+    with pytest.raises(RuntimeFailure, match=expected) as error:
+        model.generate(call)
+    assert error.value.failure.code == ErrorCode.INVALID_OUTPUT
+    assert not error.value.failure.retryable

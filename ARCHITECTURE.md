@@ -18,6 +18,8 @@
 
 Al guardar una solicitud se crea un borrador en `queued`. El inicio valida las opciones, vincula el proyecto al runtime y registra `execution_requested` en la misma transacción. El orquestador existente avanza por `analyzing`, `researching`, `designing`, `building` y `validating`. Si el análisis identifica información indispensable que falta, se registra el resultado del Analista y el proyecto pasa a `failed` con `invalid_input` antes de buscar. Si la validación aprueba, pasa a `completed`. Si el rechazo es reparable, el Desarrollador recibe el blueprint original, los hallazgos y las referencias candidatas en `repairing`. Se vuelven a validar los artefactos corregidos. Hay un máximo de dos reparaciones por proyecto. Un fallo definitivo termina en `failed`. La cancelación termina en `cancelled`.
 
+Antes de entrar a `building`, la composición especializada contrasta el diseño con el formato explícito y el catálogo autorizado. Un diseño incompatible termina en `failed` con el evento `design_rejected` y la causa persistida. Al reanudar un checkpoint de construcción o reparación se comprueba el diseño registrado antes de invocar al Desarrollador. El presupuesto de reparaciones corresponde a validar candidatos de código.
+
 ## Consistencia y recuperación
 
 - La revisión del proyecto y la secuencia de sus eventos se incrementan juntas. Cada transición valida la revisión anterior. SQLite guarda el estado y el evento en una misma transacción.

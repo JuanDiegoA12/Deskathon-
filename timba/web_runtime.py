@@ -19,7 +19,9 @@ from .contracts import (
 from .environment import AuthorizedResource, AuthorizedSystem, EnvironmentExplorer, PortableId
 from .public_research import PublicSourceReader
 from .security import CREDENTIALS
-from .specialized import AcceptanceCatalog, InferenceTimeouts, PrivacyPolicy, SoftwareFormat, Topic, create_specialized_agents
+from .specialized import (
+    AcceptanceCatalog, DesignCoverage, InferenceTimeouts, PrivacyPolicy, SoftwareFormat, Topic, create_specialized_agents,
+)
 
 _SENSITIVE = re.compile(
     CREDENTIALS.pattern
@@ -105,6 +107,7 @@ class RuntimeBindings:
     inference_timeouts: InferenceTimeouts = field(default_factory=InferenceTimeouts)
     acceptance_catalog: AcceptanceCatalog = field(default_factory=dict)
     security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] = field(default_factory=dict)
+    design_coverage: DesignCoverage | None = None
 
     def __post_init__(self):
         ports = ((self.model, "generate"), (self.search, "search"), (self.build, "build"), (self.test, "test"))
@@ -165,7 +168,7 @@ class RuntimeBindings:
             test=self.test if self.runners_are_local else _PublicTest(self.test),
             privacy=policy, environment=environment, source_reader=self.source_reader,
             inference_timeouts=self.inference_timeouts, acceptance_catalog=self.acceptance_catalog,
-            require_security=True, security_by_format=self.security_by_format,
+            require_security=True, security_by_format=self.security_by_format, design_coverage=self.design_coverage,
         )
 
 

@@ -138,10 +138,13 @@ class Provider:
                 text=text, model=model, provider=self.name, elapsed_seconds=monotonic() - start,
                 backend_seconds=backend_seconds, **usage,
             )
-            if call.response_format == "json":
-                json.dumps(json.loads(result.text), allow_nan=False)
-        except (ValidationError, ValueError, RecursionError):
+        except ValidationError:
             raise failure(ErrorCode.INVALID_OUTPUT, "El proveedor devolvió una respuesta inválida.") from None
+        if call.response_format == "json":
+            try:
+                json.dumps(json.loads(result.text), allow_nan=False)
+            except (ValueError, RecursionError):
+                raise failure(ErrorCode.INVALID_OUTPUT, "El contenido del modelo no es JSON válido.") from None
         log.info(
             "model operation=%s provider=%s model=%s prompt_tokens=%s completion_tokens=%s cost_usd=%s seconds=%.3f",
             call.operation_id, self.name, model, result.prompt_tokens, result.completion_tokens,
@@ -181,7 +184,7 @@ class Ollama(Provider):
 
     def __init__(
         self, base_url="http://127.0.0.1:11434", model="qwen3:1.7b",
-        context_tokens=4096, request=request_json,
+        context_tokens=4096, request=request_json, *, development_max_tokens: int | None = None,
     ):
         url = urlsplit(base_url)
         try:
@@ -196,9 +199,15 @@ class Ollama(Provider):
             raise ValueError("OLLAMA_BASE_URL debe apuntar a una dirección HTTP numérica de loopback.")
         if not 1024 <= context_tokens <= 8192:
             raise ValueError("El contexto local debe estar entre 1024 y 8192 tokens.")
+        if development_max_tokens is not None and (
+            type(development_max_tokens) is not int
+            or not 1 <= development_max_tokens <= min(4096, context_tokens // 2)
+        ):
+            raise ValueError("La salida de desarrollo excede el límite del contexto local.")
         super().__init__(model, {model}, request)
         self.base_url = base_url.rstrip("/")
         self.context_tokens = context_tokens
+        self.development_max_tokens = development_max_tokens if development_max_tokens is not None else 1024
 
     def model_tags(self, deadline: float) -> list:
         data = self.send("GET", "/api/tags", deadline)
@@ -220,7 +229,9 @@ class Ollama(Provider):
             return False
 
     def complete(self, call, model, deadline):
-        if call.max_tokens > min(1024, self.context_tokens // 2):
+        structured_build = call.task == "development" and call.json_schema is not None
+        output_limit = self.development_max_tokens if structured_build else 1024
+        if call.max_tokens > min(output_limit, self.context_tokens // 2):
             raise failure(ErrorCode.INVALID_INPUT, "La salida solicitada supera el límite local.")
         payload = {
             "model": model, "messages": _messages(call), "stream": False, "keep_alive": 0,
@@ -239,7 +250,7 @@ class Ollama(Provider):
         finally:
             self._slot.release()
         if call.json_schema is not None and data.get("done_reason") == "length":
-            raise failure(ErrorCode.INVALID_OUTPUT, "Ollama agotó el límite de generación del paquete.")
+            raise failure(ErrorCode.INVALID_OUTPUT, "Ollama interrumpió la generación al alcanzar el límite de tokens.")
         if data.get("model", model) != model or data.get("done") is False:
             raise failure(ErrorCode.INVALID_OUTPUT, "Ollama respondió con un modelo o estado inesperado.")
         message = data.get("message")

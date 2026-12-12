@@ -4,9 +4,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
-from .contracts import AgentResult, AgentRole, AgentTask, ErrorCode, Failure, RuntimeFailure
+from .contracts import AgentResult, AgentRole, AgentTask, ErrorCode, Failure, ProjectState, RuntimeFailure
 
 CancellationCheck = Callable[[], bool]
+DesignCheck = Callable[[ProjectState, AgentResult | None], Failure | None]
 
 
 class Agent(Protocol):
@@ -65,6 +66,7 @@ class AgentSet:
     validator: ValidationAgent
     repairer: RepairAgent
     analyst: AnalystAgent | None = None
+    design_check: DesignCheck | None = None
 
     def for_role(self, role: AgentRole) -> Agent:
         agent = getattr(self, role.value)

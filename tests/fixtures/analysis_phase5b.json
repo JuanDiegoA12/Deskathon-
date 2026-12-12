@@ -1,0 +1,34 @@
+{
+  "brief": "Crea una CLI local en Python para conciliar dos CSV sintéticos de movimientos ATS y contables. Usa app.py y recibe el texto de cada CSV en --csv-a y --csv-b. Ambos son UTF-8, separados por comas y tienen encabezado clave,importe. Conserva claves textuales con ceros iniciales. En éxito, código 0, stderr vacío y solo un objeto JSON en stdout indexado por clave. Si falta una columna requerida, código 2, stdout vacío y stderr «entrada CSV inválida» seguido de nueva línea.\n\nCada clave tiene campos estado, a, b y delta. Estados posibles: coincidencia, diferencia, solo_a, solo_b, duplicado_a, duplicado_b. Los arreglos a y b conservan la multiplicidad, orden numérico ascendente e importes como cadenas con dos decimales. Un lado ausente es []. Delta es A menos B con Decimal y dos decimales cuando hay una fila en cada lado, o null si falta un lado o hay duplicados. El resultado lógico es invariante al orden de filas.\n\nUsa el criterio ATS_RECONCILIACION del catálogo, incluye pruebas, README de uso y timba.json. Explica en el diseño formato y enfoque. Insumos sintéticos públicos. Sin sistemas externos ni recursos privados.",
+  "response": {
+    "summary": "Requisitos, entradas, salidas, restricciones y argumentos exactos",
+    "requirements": [
+      "CLI local en Python",
+      "Utilizar archivos CSV sintéticos",
+      "Usar archivos `app.py` y recibir texto de cada CSV en `--csv-a` y `--csv-b`",
+      "Ambos archivos son UTF-8, separados por comas, con encabezado `clave,importe`",
+      "Conservar claves textuales con ceros iniciales",
+      "Resultado en stdout: JSON indexado por clave",
+      "Código 0 en éxito, stderr vacío, stdout JSON",
+      "Código 2 si falta columna requerida, stdout vacío, stderr mensaje inválido",
+      "Diseño: formato y enfoque detallados",
+      "Insumos sintéticos públicos",
+      "No usar sistemas externos ni recursos privados"
+    ],
+    "constraints": [
+      "Datos financieros y exportación CSV",
+      "Entradas: `--csv-a`, `--csv-b`",
+      "Salidas: JSON indexado por clave",
+      "Restricciones: formato y enfoque detallados",
+      "No usar sistemas externos ni recursos privados"
+    ],
+    "missing_indispensable": [
+      "No se especifica el criterio ATS_RECONCILIACION",
+      "No se incluye README de uso",
+      "No se incluye timba.json"
+    ],
+    "assumptions": [],
+    "financial_data": true,
+    "csv_export": true
+  }
+}

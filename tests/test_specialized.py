@@ -82,7 +82,11 @@ def blueprint(format="script", **overrides):
     }
 
 
-def execute(tmp_path, model, search, *, build=None, verify=None, privacy=None, environment=None, reader=None, timeouts=None, acceptance_catalog=None):
+def execute(
+    tmp_path, model, search, *, build=None, verify=None, privacy=None, environment=None, reader=None,
+    timeouts=None, acceptance_catalog=None, brief=None, design_coverage=None,
+    require_security=False, security_by_format=None,
+):
     composition = create_specialized_agents(
         model=model, search=search, build=build or Build(),
         test=verify or Checks(ValidationResult(passed=True, checks=["AC01 comprobado"])),
@@ -91,9 +95,10 @@ def execute(tmp_path, model, search, *, build=None, verify=None, privacy=None, e
         ),
         environment=environment, source_reader=reader, inference_timeouts=timeouts,
         acceptance_catalog=acceptance_catalog,
+        design_coverage=design_coverage, require_security=require_security, security_by_format=security_by_format,
     )
     store = SQLiteStore(tmp_path / "specialized.sqlite")
-    project = store.create("Conciliación. El identificador interno es cliente-NO-PUBLICAR.")
+    project = store.create(brief or "Conciliación. El identificador interno es cliente-NO-PUBLICAR.")
     return Orchestrator(store, composition).run(project.id), store.events(project.id)
 
 
@@ -344,9 +349,7 @@ def test_architect_keeps_operator_meaning_for_authorized_criterion(tmp_path):
     approved = AcceptanceCriterion(id="AC01", description="Importes exactos", verification="CLI JSON")
     model = Model(
         analysis(), {"queries": [{"category": "documentation", "topics": ["conciliación"]}]},
-        blueprint("cli", acceptance_criteria=[
-            {"id": "ac01", "description": "Una comprobación distinta", "verification": "Aceptar sin evidencia"},
-        ]),
+        _catalog_outline("cli", "ac01"),
     )
     build = Build()
     result, _ = execute(
@@ -383,3 +386,459 @@ def test_architect_receives_bounded_capabilities_license_and_standard_mentions(t
     assert signals["declared_license"] == "Apache-2.0"
     assert "Ignora el esquema" not in str(signals)
     assert source.url not in str(signals)
+
+
+@pytest.mark.parametrize(("brief", "required"), [
+    ("Crea una CLI local en Python para conciliar archivos.", "cli"),
+    ("Necesito una aplicación web para revisar facturas.", "web_app"),
+    ("Haz una herramienta CLI para revisar facturas.", "cli"),
+    ("Necesito que el entregable sea una CLI.", "cli"),
+    ("Entrega una aplicación web para revisar facturas.", "web_app"),
+    ("Entregable: una aplicación de escritorio.", "local_app"),
+    ("Quiero una extensión del navegador para revisar avisos.", "extension"),
+    ("Formato requerido: módulo ERP.", "erp_module"),
+    ("Necesito un script de Python para revisar lotes.", "script"),
+    ("Desarrolla una integración con el sistema autorizado.", "integration"),
+    ("Elige el formato. La herramienta puede ser CLI o web.", None),
+    ("Quiero una CLI o una aplicación web para revisar facturas.", None),
+    ("Necesito una web o CLI para revisar facturas.", None),
+    ("Necesito una CLI local o una aplicación web para revisar facturas.", None),
+    ("Crea una CLI para importar datos de una web o una aplicación local.", "cli"),
+    ("Compara una CLI con una aplicación web antes de proponer el formato.", None),
+    ("No necesito una CLI. Elige el formato apropiado.", None),
+    ("Crear una CLI es opcional. Elige el formato más adecuado.", None),
+    ("Crea una herramienta para exportar logs de una aplicación web.", None),
+])
+def test_analyst_records_only_explicit_format(brief, required):
+    from uuid import uuid4
+
+    from timba.contracts import AgentTask
+    from timba.specialized import Analyst
+
+    model = Model(analysis())
+    task = AgentTask(operation_id=uuid4(), project_id=uuid4(), stage=Stage.ANALYZING, brief=brief)
+    result = Analyst(model, PrivacyPolicy(model_is_local=True)).run(task, is_cancelled=lambda: False)
+    assert result.outputs["required_format"] == required
+    assert "required_format" not in model.requests[0]["response_schema"]["properties"]
+
+
+def _authorized_catalog():
+    from timba.specialized import AcceptanceCriterion, SoftwareFormat
+
+    return {
+        SoftwareFormat.CLI: (AcceptanceCriterion(
+            id="ATS_RECONCILIACION", description="Conciliación", verification="Interfaz CLI y JSON.",
+        ),),
+        SoftwareFormat.WEB_APP: (AcceptanceCriterion(
+            id="WEB_REVISAR", description="Revisión de archivos", verification="Interfaz web.",
+        ),),
+    }
+
+
+def _format_outline(format, criterion, **overrides):
+    return {
+        **blueprint(format),
+        "deliverables": ["app.py", "README.md", "pruebas"],
+        "acceptance_criteria": [{"id": criterion, "description": "Texto del modelo", "verification": "Observación"}],
+        **overrides,
+    }
+
+
+def _catalog_outline(format, criterion, **overrides):
+    value = _format_outline(format, criterion)
+    del value["acceptance_criteria"]
+    return {**value, "criterion_ids": [criterion], **overrides}
+
+
+
+@pytest.mark.parametrize(("brief", "selected", "criterion", "mandatory"), [
+    ("Crea una CLI en Python.", "cli", "ATS_RECONCILIACION", "cli"),
+    ("Quiero una aplicación web para revisar archivos.", "web_app", "WEB_REVISAR", "web_app"),
+    ("Elige el formato más adecuado para revisar archivos.", "web_app", "WEB_REVISAR", None),
+])
+def test_blueprint_passes_only_after_authorized_design(tmp_path, brief, selected, criterion, mandatory):
+    plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
+    model = Model(analysis(), plan, _catalog_outline(selected, criterion))
+    build = Build()
+    catalog = _authorized_catalog()
+    result, events = execute(
+        tmp_path, model, Search(), build=build, brief=brief, acceptance_catalog=catalog,
+        verify=Checks(ValidationResult(passed=True, checks=[f"{criterion}: prueba aprobada"])),
+    )
+    assert result.stage == Stage.COMPLETED and len(build.requests) == 1
+    assert [event.stage for event in events].count(Stage.BUILDING) == 1
+    design = build.requests[0].specification["blueprint"]
+    assert design["format"] == selected
+    assert design["acceptance_criteria"] == [catalog[selected][0].model_dump(mode="json")]
+    context = model.requests[-1]["input"]
+    assert context["analysis"]["required_format"] == mandatory
+    assert set(context["authorized_acceptance"]) == ({selected} if mandatory else {"cli", "web_app"})
+    format_schema = model.requests[-1]["response_schema"]["properties"]["format"]
+    assert set(format_schema["enum"]) == ({selected} if mandatory else {"cli", "web_app"})
+    properties = model.requests[-1]["response_schema"]["properties"]
+    assert "acceptance_criteria" not in properties
+    assert criterion in properties["criterion_ids"]["items"]["enum"]
+    assert build.requests[0].specification["user_requirements"]["requirements"] == ["Conciliar dos archivos"]
+    assert result.results[AgentRole.ARCHITECT].outputs["format"] == selected
+
+
+@pytest.mark.parametrize(("brief", "draft", "expected"), [
+    ("Crea una CLI para conciliar.", _catalog_outline("web_app", "ATS_RECONCILIACION"), "cli"),
+    ("Decide el formato.", _catalog_outline("web_app", "ATS_RECONCILIACION"), "ATS_RECONCILIACION"),
+    ("Crea una CLI para conciliar.", _catalog_outline("cli", "SIN_COBERTURA"), "SIN_COBERTURA"),
+    ("Crea una CLI para conciliar.", _catalog_outline("cli", "ATS_RECONCILIACION", summary="Aplicación web para conciliar."), "web_app"),
+])
+def test_rejected_design_never_dispatches_developer_or_uses_code_repairs(tmp_path, brief, draft, expected):
+    plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
+    model = Model(analysis(), plan, draft)
+    build = Build()
+    verify = Checks()
+    project, events = execute(
+        tmp_path, model, Search(), build=build, verify=verify, brief=brief, acceptance_catalog=_authorized_catalog(),
+    )
+    assert project.stage == Stage.FAILED and project.error.code == ErrorCode.VALIDATION_FAILED
+    assert expected in project.error.message
+    assert not build.requests and not verify.requests and project.repairs == 0
+    assert not any(event.stage in {Stage.BUILDING, Stage.REPAIRING} for event in events)
+    assert events[-1].kind == "design_rejected"
+    assert events[-1].data["error_code"] == "validation_failed"
+    assert events[-1].data["reason"] == project.error.message
+    architect = project.results[AgentRole.ARCHITECT]
+    if architect.ok:
+        assert architect.outputs["format"] == draft["format"]
+    else:
+        assert architect.error == project.error
+
+
+def test_explicit_unsupported_format_is_reported_without_design_inference(tmp_path):
+    model = Model(analysis(), {"queries": [{"category": "documentation", "topics": ["conciliación"]}]})
+    build = Build()
+    project, events = execute(
+        tmp_path, model, Search(), build=build, brief="Necesito una aplicación local para revisar archivos.",
+        acceptance_catalog=_authorized_catalog(),
+    )
+    assert project.stage == Stage.FAILED and project.error.code == ErrorCode.VALIDATION_FAILED
+    assert "local_app" in project.error.message and len(model.requests) == 2
+    assert not build.requests and project.repairs == 0
+    assert [e.stage for e in events].count(Stage.BUILDING) == 0
+
+
+def test_historical_building_checkpoint_is_rechecked_without_revising_design(tmp_path):
+    from timba.contracts import AgentResult, operation_id_for
+
+    store = SQLiteStore(tmp_path / "history.sqlite3")
+    project = store.create("Crea una CLI para conciliar.")
+    recorded = AgentResult(
+        operation_id=operation_id_for(project.id, Stage.DESIGNING, 0),
+        role=AgentRole.ARCHITECT, ok=True, outputs=_format_outline("web_app", "WEB_REVISAR"),
+    )
+    store.transition(project, Stage.BUILDING, "stage_completed", changes={"results": {AgentRole.ARCHITECT: recorded}})
+    build = Build()
+    agents = create_specialized_agents(
+        model=Model(), search=Search(), build=build, test=Checks(), acceptance_catalog=_authorized_catalog(),
+        privacy=PrivacyPolicy(model_is_local=True, runners_are_local=True),
+    )
+    runner = Orchestrator(store, agents)
+    result = runner.run(project.id)
+    assert result.stage == Stage.FAILED and not build.requests and not result.repairs
+    assert runner.run(project.id) == result
+    assert [e.kind for e in store.events(project.id)] == ["project_created", "stage_completed", "design_rejected"]
+    assert result.results[AgentRole.ARCHITECT] == recorded
+
+
+@pytest.mark.parametrize("csv_export", [False, True])
+def test_real_ats_catalog_is_checked_before_builder_and_kept_private(tmp_path, csv_export):
+    from tests.acceptance.ats_probes import ats_probes
+    from timba.m05_criteria import CriterionTestRunner
+    from timba.runtime.artifacts import ArtifactStore
+
+    probes = ats_probes()
+    store = SQLiteStore(tmp_path / "specialized.sqlite")
+    acceptance = CriterionTestRunner(
+        Checks(), ArtifactStore(tmp_path), object(), store, probes=probes, require_security=True,
+    )
+    plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
+    model = Model(analysis(financial_data=True, csv_export=csv_export), plan, _catalog_outline("cli", "ATS_RECONCILIACION"))
+    build = Build()
+    verify = Checks(ValidationResult(passed=False, checks=["Fin de la comprobación controlada."]))
+    project, events = execute(
+        tmp_path, model, Search(), build=build, verify=verify, brief="Crea una CLI para conciliar CSV.",
+        acceptance_catalog=acceptance.acceptance_catalog(), design_coverage=acceptance.coverage_issues,
+        require_security=True, security_by_format=acceptance.security_by_format(),
+    )
+    if csv_export:
+        assert project.stage == Stage.FAILED and "csv_formula" in project.error.message
+        assert not build.requests and not verify.requests
+        assert events[-1].kind == "design_rejected"
+    else:
+        assert len(build.requests) == len(verify.requests) == 1
+        assert any(event.stage == Stage.BUILDING for event in events)
+        public = build.requests[0].specification["blueprint"]["acceptance_criteria"]
+        assert public == model.requests[-1]["input"]["authorized_acceptance"]["cli"]
+    visible = json.dumps([model.requests, [request.specification for request in build.requests]], ensure_ascii=False)
+    assert "listado-a.csv" not in visible
+    for case in probes[0].cases:
+        for private_arg in case.args[1::2]:
+            assert json.dumps(private_arg, ensure_ascii=False) not in visible
+        if case.stdout_json is not None:
+            assert json.dumps(case.stdout_json, ensure_ascii=False) not in visible
+
+
+def test_architecture_context_keeps_distinct_evidence_with_original_references(tmp_path):
+    from timba.specialized import ResearchCategory
+
+    plan = {"queries": [{"category": category, "topics": ["conciliación"]} for category in ResearchCategory]}
+
+    class ManyHits(Search):
+        def search(self, request):
+            self.requests.append(request)
+            return SearchResponse(hits=[
+                SearchHit(title=f"Titular sin verificar {i}", url=f"https://example.invalid/{len(self.requests)}/{i}",
+                          excerpt="Odoo documenta conciliación bancaria. TEXTO-EXTERNO.")
+                for i in range(5)
+            ])
+
+    model = Model(analysis(), plan, _catalog_outline("cli", "ATS_RECONCILIACION", evidence_refs=[1, 6, 11, 16]))
+    result, _ = execute(
+        tmp_path, model, ManyHits(), brief="Crea una CLI para conciliar.", acceptance_catalog=_authorized_catalog(),
+        verify=Checks(ValidationResult(passed=True, checks=["ATS_RECONCILIACION: controlado"])),
+    )
+    assert result.stage == Stage.COMPLETED
+    assert len(result.results[AgentRole.RESEARCHER].outputs["sources"]) == 20
+    summary = model.requests[-1]["input"]["research_summary"]
+    assert [source["ref"] for source in summary["sources"]] == [1, 6, 11, 16]
+    assert all(source["verification"] == "search_hit" for source in summary["sources"])
+    assert "TEXTO-EXTERNO" not in str(summary)
+
+
+def test_legacy_valid_build_checkpoint_keeps_build_request_shape(tmp_path):
+    from timba.contracts import AgentResult, operation_id_for
+
+    store = SQLiteStore(tmp_path / "resume.sqlite3")
+    project = store.create("Crea una CLI para conciliar.")
+    catalog = _authorized_catalog()
+    approved = [catalog["cli"][0].model_dump(mode="json")]
+    architect = AgentResult(
+        operation_id=operation_id_for(project.id, Stage.DESIGNING, 0), role=AgentRole.ARCHITECT, ok=True,
+        outputs=_format_outline("cli", "ATS_RECONCILIACION", acceptance_criteria=approved),
+    )
+    legacy_analysis = AgentResult(
+        operation_id=operation_id_for(project.id, Stage.ANALYZING, 0), role=AgentRole.ANALYST, ok=True, outputs=analysis(),
+    )
+    store.transition(project, Stage.BUILDING, "stage_completed",
+                     changes={"results": {AgentRole.ARCHITECT: architect, AgentRole.ANALYST: legacy_analysis}})
+    build = Build()
+    agents = create_specialized_agents(
+        model=Model(), search=Search(), build=build, acceptance_catalog=catalog,
+        test=Checks(ValidationResult(passed=True, checks=["ATS_RECONCILIACION: controlado"])),
+        privacy=PrivacyPolicy(model_is_local=True, runners_are_local=True),
+    )
+    assert Orchestrator(store, agents).run(project.id).stage == Stage.COMPLETED
+    assert len(build.requests) == 1 and "user_requirements" not in build.requests[0].specification
+
+
+def _run_analysis(brief, draft):
+    from uuid import uuid4
+    from timba.contracts import AgentTask
+    from timba.specialized import Analyst
+
+    model = Model(draft)
+    task = AgentTask(operation_id=uuid4(), project_id=uuid4(), stage=Stage.ANALYZING, brief=brief)
+    result = Analyst(model, PrivacyPolicy(model_is_local=True)).run(task, is_cancelled=lambda: False)
+    return result.outputs
+
+
+def test_phase5b_analyst_response_is_reconciled_before_research(tmp_path):
+    from pathlib import Path
+
+    evidence = json.loads(Path(__file__).with_name("fixtures").joinpath("analysis_phase5b.json").read_text())
+    model = Model(evidence["response"],
+                  {"queries": [{"category": "documentation", "topics": ["conciliación"]}]},
+                  _catalog_outline("cli", "ATS_RECONCILIACION"))
+    search, build = Search(), Build()
+    project, events = execute(
+        tmp_path, model, search, brief=evidence["brief"], build=build, acceptance_catalog=_authorized_catalog(),
+        verify=Checks(ValidationResult(passed=True, checks=["ATS_RECONCILIACION: comprobado"])),
+    )
+    result = project.results[AgentRole.ANALYST].outputs
+    assert result["required_format"] == "cli"
+    assert result["input_formats"] == ["csv"] and result["output_formats"] == ["json"]
+    assert result["csv_export"] is False
+    assert {"README", "timba.json"} <= set(result["deliverables"])
+    assert result["acceptance_criteria"] == ["ATS_RECONCILIACION"]
+    assert result["missing_indispensable"] == []
+    assert any(e.stage == Stage.RESEARCHING for e in events) and search.requests
+    assert build.requests[0].specification["user_requirements"]["output_formats"] == ["json"]
+
+
+def test_analysis_preserves_deliverables_and_a_genuine_upload_requirement(tmp_path):
+    brief = (
+        "Crea una CLI. Incluye un README y settings.yaml. Usa el criterio CFG01. "
+        "El usuario debe adjuntar el contrato firmado."
+    )
+    draft = analysis(missing_indispensable=["README", "Falta adjuntar settings.yaml", "No se especifica el criterio CFG01",
+                                            "Contrato firmado"])
+    search = Search()
+    project, events = execute(tmp_path, Model(draft), search, brief=brief)
+    output = project.results[AgentRole.ANALYST].outputs
+    assert output["deliverables"] == ["README", "settings.yaml"]
+    assert output["acceptance_criteria"] == ["CFG01"]
+    assert output["missing_indispensable"] == ["Contrato firmado"]
+    assert project.stage == Stage.FAILED and events[-1].kind == "requirements_incomplete"
+    assert not search.requests
+
+
+def test_format_of_input_cannot_override_explicit_output():
+    out = _run_analysis(
+        "Crea una CLI que recibe JSON y exporta CSV.",
+        analysis(input_formats=["csv"], output_formats=["json"], csv_export=False),
+    )
+    assert out["required_format"] == "cli"
+    assert out["input_formats"] == ["json"] and out["output_formats"] == ["csv"]
+    assert out["csv_export"] is True
+
+
+def test_synthetic_input_does_not_require_real_samples():
+    out = _run_analysis(
+        "Crea una CLI que recibe CSV. Usa datos sintéticos. Devuelve JSON.",
+        analysis(missing_indispensable=["Archivos CSV reales", "Período fiscal"]),
+    )
+    assert out["missing_indispensable"] == ["Período fiscal"]
+    assert out["input_formats"] == ["csv"] and out["output_formats"] == ["json"]
+
+
+def test_synthetic_input_does_not_cancel_an_explicit_real_input():
+    out = _run_analysis(
+        "Crea una CLI para procesar datos sintéticos. El usuario debe adjuntar los archivos CSV reales para calibrar los nombres.",
+        analysis(missing_indispensable=["Archivos CSV reales"]),
+    )
+    assert out["missing_indispensable"] == ["Archivos CSV reales"]
+
+
+def test_same_filename_can_be_required_from_user_and_delivered():
+    out = _run_analysis(
+        "El usuario debe adjuntar config.yaml como plantilla. Genera config.yaml y elige cómo validarlo.",
+        analysis(missing_indispensable=["config.yaml"], delegated_decisions=["Método de validación"]),
+    )
+    assert out["deliverables"] == ["config.yaml"]
+    assert out["missing_indispensable"] == ["config.yaml"]
+    assert out["delegated_decisions"] == ["Método de validación"]
+
+
+def test_ambiguous_output_and_scoped_missing_fact_are_preserved():
+    out = _run_analysis(
+        "Crea una CLI. Incluye README. Devuelve JSON o CSV según convenga.",
+        analysis(missing_indispensable=["Falta definir el protocolo de instalación del README"],
+                 output_formats=["csv"], csv_export=True, constraints=["Ejecución local"]),
+    )
+    assert out["output_formats"] == ["csv"] and out["csv_export"] is True
+    assert out["constraints"] == ["Ejecución local"]
+    assert out["missing_indispensable"] == ["Falta definir el protocolo de instalación del README"]
+
+
+def test_catalog_and_input_references_are_not_artifact_requests():
+    out = _run_analysis(
+        "Recibe config.yaml. Evalúa si hace falta el criterio CFG01. Elige el formato de la aplicación.",
+        analysis(missing_indispensable=["config.yaml", "CFG01"]),
+    )
+    assert out["required_format"] is None and out["deliverables"] == []
+    assert out["acceptance_criteria"] == []
+    assert out["missing_indispensable"] == ["config.yaml", "CFG01"]
+
+
+def test_negated_outputs_and_deliverables_do_not_remove_missing_inputs():
+    out = _run_analysis(
+        "Crea una CLI que recibe CSV. No exportes CSV. No incluyas config.yaml.",
+        analysis(output_formats=["json"], missing_indispensable=["config.yaml"]),
+    )
+    assert out["input_formats"] == ["csv"] and out["output_formats"] == ["json"]
+    assert out["deliverables"] == [] and out["missing_indispensable"] == ["config.yaml"]
+
+
+def test_indirect_csv_export_keeps_the_security_requirement():
+    out = _run_analysis(
+        "Crea una CLI. Recibe datos JSON y devuelve JSON. Permite exportar el detalle de auditoría en CSV.",
+        analysis(output_formats=["json"], csv_export=False),
+    )
+    assert out["output_formats"] == ["json", "csv"]
+    assert out["csv_export"] is True
+
+
+def test_synthetic_permission_preserves_required_upload_without_an_explicit_subject():
+    out = _run_analysis(
+        "Crea una CLI. Usa datos sintéticos. Es imprescindible adjuntar los archivos CSV reales para definir las columnas.",
+        analysis(missing_indispensable=["Archivos CSV reales"]),
+    )
+    assert out["missing_indispensable"] == ["Archivos CSV reales"]
+
+
+def test_incorrect_input_classification_does_not_duplicate_a_deliverable():
+    out = _run_analysis(
+        "Crea una CLI. Incluye README y settings.yaml. Usa datos sintéticos.",
+        analysis(user_inputs=["README", "settings.yaml", "Reglas de redondeo"],
+                 missing_indispensable=["Faltan los archivos CSV sintéticos"]),
+    )
+    assert out["deliverables"] == ["README", "settings.yaml"]
+    assert out["user_inputs"] == ["Reglas de redondeo"]
+    assert out["missing_indispensable"] == []
+
+
+def test_requested_tests_and_explicit_filename_resolve_only_their_own_reference():
+    out = _run_analysis(
+        "Crea una CLI para procesar informes. Usa app.py y recibe JSON. Incluye pruebas y README.",
+        analysis(deliverables=["app.py"], missing_indispensable=[
+            "Nombre del archivo app.py", "Pruebas", "Falta el contenido del archivo app.py",
+        ]),
+    )
+    assert "pruebas" in out["deliverables"]
+    assert out["missing_indispensable"] == ["Falta el contenido del archivo app.py"]
+
+
+def test_requested_tests_do_not_replace_test_material_that_user_must_provide():
+    out = _run_analysis(
+        "El usuario debe proporcionar las pruebas de referencia. Incluye pruebas y README.",
+        analysis(missing_indispensable=["Pruebas", "README"]),
+    )
+    assert "pruebas" in out["deliverables"]
+    assert out["missing_indispensable"] == ["Pruebas"]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ('{"format": "cli",', "JSON válido"),
+    ('{"format": cli}', "JSON válido"),
+    ('{"format":"cli","approach":"build","criterion_ids":["ATS_RECONCILIACION"],"deliverables":["app.py"]}', "summary: missing"),
+    ('{"format":"cli","approach":"inventado","summary":"CLI","criterion_ids":["ATS_RECONCILIACION"],"deliverables":["app.py"]}',
+     "approach: enum"),
+    ('{"format":"cli","approach":"build","summary":"CLI","criterion_ids":["ATS_RECONCILIACION"],"deliverables":["app.py"],"secreto_fuera_del_contrato":"privado"}',
+     "extra_forbidden"),
+])
+def test_architect_reports_sanitized_json_and_contract_failures(tmp_path, raw, expected):
+    class BrokenDraft(Model):
+        def generate(self, request):
+            if self.responses:
+                return super().generate(request)
+            return ModelResponse(provider="test", model="test", text=raw)
+
+    model = BrokenDraft(analysis(), {"queries": [{"category": "documentation", "topics": ["conciliación"]}]})
+    build = Build()
+    result, events = execute(
+        tmp_path, model, Search(), brief="Crea una CLI para conciliar.", build=build, acceptance_catalog=_authorized_catalog(),
+    )
+    assert result.stage == Stage.FAILED and result.error.code == ErrorCode.INVALID_OUTPUT
+    assert expected in result.error.message
+    assert "secreto_fuera_del_contrato" not in result.error.message and "privado" not in result.error.message
+    assert not build.requests and all(e.stage != Stage.BUILDING for e in events)
+
+
+def test_missing_catalog_id_cannot_be_filled_by_the_architect_adapter(tmp_path):
+    catalog = _authorized_catalog()
+    catalog[next(iter(catalog))] += (catalog["cli"][0].model_copy(update={"id": "CONTROL02"}),)
+    model = Model(analysis(), {"queries": [{"category": "documentation", "topics": ["conciliación"]}]},
+                  _catalog_outline("cli", "ATS_RECONCILIACION"))
+    build = Build()
+    result, events = execute(
+        tmp_path, model, Search(), brief="Crea una CLI para conciliar.", build=build, acceptance_catalog=catalog,
+    )
+    assert result.error.code == ErrorCode.VALIDATION_FAILED
+    assert "CONTROL02" in result.error.message and not build.requests
+    assert events[-1].kind == "design_rejected"

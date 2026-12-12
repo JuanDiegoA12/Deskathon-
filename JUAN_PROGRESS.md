@@ -1,4 +1,297 @@
-# Avance de Juan · 11 de diciembre de 2026
+# Avance de Juan · 12 de diciembre de 2026
+
+## Fase 5G · Generación modular del Desarrollador
+
+### Diagnóstico y contrato
+
+La fase 5F entregó al modelo un Blueprint y requisitos que enumeraban `timba.json` como entregable. El mensaje del constructor decía que Timba lo creaba a partir del manifiesto y el validador reservaba la ruta. El modelo devolvió esa ruta junto con archivos que solo contenían `...`. Las instrucciones de los roles no incluían un ejemplo de archivo con puntos suspensivos. La respuesta registrada sí contenía esos marcadores.
+
+El constructor separa el manifiesto del sistema en la vista que recibe el modelo. `OllamaBuildRunner(modular=True)` planifica un módulo Python raíz, una suite y un README a partir de los nombres del Blueprint y los entregables declarados, para CLI o script. El plan rechaza rutas inseguras, reservadas y estructuras que exceden ese alcance. Se mantiene disponible el modo anterior y OpenCode sigue como motor principal.
+
+El modo modular pide el contenido de un solo archivo en un esquema JSON estricto. Antes de la segunda inferencia comprueba el tamaño, la sintaxis, la presencia de implementación y los imports del primer archivo sin ejecutar Python generado. Envía a la segunda inferencia el contrato público, las firmas y los argumentos extraídos del código, sin compartir su implementación ni las sondas independientes. Las pruebas deben importar y usar el módulo y contener una aserción sobre valores o llamadas. El README usa el punto de entrada y los argumentos observados. Timba materializa `timba.json`, sella y almacena el paquete completo con los mecanismos existentes.
+
+Las reparaciones modulares necesitan un diagnóstico que identifique un único componente. Se conserva la suite al reparar la implementación y se conservan las firmas y argumentos. El orquestador vuelve a validar el paquete entero. Los diagnósticos sin un componente identificable y los candidatos idénticos o fuera de los límites se rechazan.
+
+### Prueba aislada y presupuesto
+
+El proyecto de prueba `60d2f4ed-909f-4408-abe9-5528bc744235` reanudó en `building` con el Blueprint aprobado de fase 5D y los resultados íntegros del Analista e Investigador del proyecto `3e0fd4be-84c8-4c5c-b994-53b9d1b90162`, leídos desde SQLite en modo inmutable. El SHA-256 del Blueprint es `7adfc745194bae121252edabe01cfbe830dd8fc8f5c187b0d68bcd5e543d45c0`. Se recuperó el plan `app.py`, `tests/test_app.py`, `README.md` y `timba.json`.
+
+Se seleccionó Ollama local con `qwen2.5-coder:3b`, huella `f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225`, contexto 8192, salida máxima 2048 para la implementación y 1024 para pruebas, temperatura 0. La primera solicitud tenía 3378 bytes y un límite conservador de 3918 tokens de entrada incluida la plantilla. La prueba dispuso de tres inferencias como máximo, compartidas entre la construcción y las reparaciones, y 1800 s acumulados. Se verificaron Docker rootless y la imagen aprobada con 1 CPU, 512 MiB, 64 procesos, seccomp, solo lectura y aislamiento de red. Costo de API USD 0 con `FREE_ONLY=true` y `MAX_COST_USD=0`.
+
+### Resultado real
+
+| Inferencia | Tiempo real | Tokens entrada / salida | Fin | Resultado |
+| --- | ---: | ---: | --- | --- |
+| `app.py` | 341,100 s | 949 / 520 | `stop` | JSON válido con código Python rechazado por sintaxis. |
+| `tests/test_app.py` | — | — | — | El constructor detuvo la operación antes de solicitar las pruebas. |
+
+La primera respuesta ocupa 1818 bytes y contiene 1751 bytes de código en 48 líneas. SHA-256 de la respuesta `6f5e0f9806c3c3e1c06ca3db322d9af244ea49343335176b0585eae799feb302`. El análisis sin ejecución reprodujo `SyntaxError: '{' was never closed` en la línea 37, columna 18. Se conservó el contenido original como evidencia privada. Ollama terminó por `stop` con 520 de 2048 tokens de salida.
+
+El Desarrollador registró `invalid_output` y el proyecto cerró en `failed`. Quedaron en cero los archivos aceptados para ensamblaje, candidatos, reparaciones, ejecuciones de pytest del candidato, sondas ATS y ejecuciones del Verificador. Tampoco se generó un ZIP. Los archivos y la base de datos de las fases anteriores conservaron sus huellas. El bloqueo pendiente es conseguir un `app.py` sintácticamente válido antes de solicitar pruebas.
+
+### Regresión y reproducción
+
+Pasaron **412 pruebas Python y dos JavaScript**. Se omitieron tres integraciones opt-in y se registró una advertencia previa de Starlette. Las 24 comprobaciones nuevas cubren el plan de archivos, la salida individual, rutas inseguras, contenido parcial, uso legítimo de Ellipsis, manifiesto, fallos de inferencia, validación técnica con transporte controlado y reparaciones sin publicación parcial. La comprobación del entorno Docker y los resultados de las inferencias se registraron por separado.
+
+El directorio privado `~/.local/share/timba/fase5g-5KAIvZ47/` conserva `evidencia.json`, `entorno.json`, el Blueprint, la SQLite aislada, la respuesta original de Ollama, `diagnostico.json` y el guion. El comando crea otro proyecto de prueba e inicia inferencia real local.
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+umask 077
+run_dir="$(mktemp -d "$HOME/.local/share/timba/fase5g-XXXXXXXX")"
+timeout 2850s env FREE_ONLY=true MAX_COST_USD=0 PYTHONPATH=. .venv/bin/python -B \
+  "$HOME/.local/share/timba/fase5g-5KAIvZ47/probar-ats.py" "$run_dir" 1800 2048 8192
+```
+
+## Fase 5F · Presupuesto del Desarrollador y prueba ATS aislada
+
+### Causa y alcance del cambio
+
+El constructor local fijaba `ModelCall.max_tokens=1024` y Ollama aplicaba otro tope de 1024. Ambos límites explican el fin `length` de la fase 5E. Se añadió `Ollama(development_max_tokens=...)` para llamadas de desarrollo con esquema JSON. El máximo explícito es el menor de 4096 y la mitad del contexto, y el valor por defecto sigue siendo 1024. `OllamaBuildRunner` acepta hasta 1800 s explícitos, respeta el plazo de `BuildRequest` y mantiene 300 s por defecto. Los plazos y límites del Analista, Investigador y Arquitecto se conservan.
+
+El mensaje del runtime pide solo un JSON compacto con el manifiesto y los archivos completos. En la solicitud local se omiten únicamente las dos instrucciones canónicas de los roles, manteniendo las instrucciones personalizadas, todo el Blueprint, los requisitos del usuario y los diagnósticos de reparación. El manifiesto generado por el modelo se materializa como `timba.json` por el mecanismo existente. Las pruebas y el README siguen siendo obligatorios. La carga del usuario pasó de 4640 a 3510 bytes.
+
+### Configuración y procedencia
+
+El proyecto aislado `d6a13fec-34f5-45c6-9eb1-b7a45915e31b` reservó su propia ejecución local y arrancó en `building`. Reutilizó los resultados completos de Analista e Investigador del proyecto histórico `3e0fd4be-84c8-4c5c-b994-53b9d1b90162` y el Blueprint CLI de fase 5D, SHA-256 `7adfc745194bae121252edabe01cfbe830dd8fc8f5c187b0d68bcd5e543d45c0`. La base histórica se abrió en modo inmutable y de solo lectura. Los tres agentes previos quedaron fuera de la ejecución.
+
+- **Modelo y costo.** Ollama 0.40.21, `qwen2.5-coder:3b`, huella `f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225`, temperatura 0. `FREE_ONLY=true`, `MAX_COST_USD=0` y costo de API USD 0.
+- **Ventana.** El modelo declara 32.768 tokens. Se confirmó una ventana cargada de 8192 y un máximo de salida de 3072. El límite conservador de entrada de la solicitud fue de 4104 tokens, calculado con bytes y un margen para la plantilla. Con la salida reservada suma 7176 de 8192. El esquema viaja en el campo de formato y las sondas quedan fuera de los mensajes.
+- **Presupuesto.** Una generación inicial y como máximo dos reparaciones autorizadas por el orquestador. La prueba comparte 1800 s de inferencia entre el intento inicial y cualquier reparación. El POST inicial recibió 1799,974 s de plazo efectivo. Antes de cada envío se verifican el contexto, la reserva de salida y el saldo de tiempo.
+- **Docker.** La imagen aprobada conservó 1 CPU, 512 MiB, 64 procesos, seccomp, usuario sin privilegios, solo lectura y red sin interfaces externas en el contenedor de control. El detalle está en `entorno.json`.
+
+### Resultado real
+
+El único POST terminó en **182,038 s**, con **1013 tokens de entrada y 141 de salida**, fin `stop`, JSON sintácticamente válido y 437 bytes de respuesta. La huella SHA-256 fue `9d1ac42f37998b7474b54978ef6192b6ff5357869e93618c210dea63386023cc`. La salida quedó 2931 tokens por debajo del tope.
+
+La respuesta declaró `app.py`, `README.md`, `tests/test_app.py` y `timba.json`. Los cuatro contenidos eran solo `...` seguido de una nueva línea. El esquema JSON aceptó la forma de la respuesta, pero el validador de paquetes reprodujo `invalid_output` al encontrar `timba.json` en `files`. Ese nombre está reservado para el manifiesto que escribe Timba. El modelo declaró `pandas` y `numpy` en el manifiesto. La ejecución no instaló dependencias.
+
+El proyecto cerró en `failed` durante el Desarrollador, con cero referencias a candidatos, reparaciones, pytest del candidato, ejecuciones del Verificador, sondas ATS y ZIP. La SQLite y los artefactos de las fases anteriores conservaron sus huellas. El bloqueo pendiente es producir contenido completo y respetar el contrato de empaquetado. La prueba terminó por `stop`, por lo que no se activó la alternativa de generación por archivos prevista para otro truncamiento.
+
+### Regresión y reproducción
+
+Pasaron **388 pruebas Python y dos JavaScript**. Python omitió tres integraciones opt-in y emitió una advertencia previa de Starlette. Las pruebas nuevas comprueban que el plazo y los tokens configurados llegan a Ollama, que el desarrollo no amplía el límite de otras tareas, que se rechazan salidas sin margen de contexto y que se mantienen las instrucciones personalizadas.
+
+El directorio privado `~/.local/share/timba/fase5f-P5chZlur/` conserva `evidencia.json`, `entorno.json`, la SQLite aislada, el Blueprint utilizado y el guion de reproducción. También incluye el JSON original en `respuesta-0.json` y la reproducción del rechazo en `diagnostico.json`. El comando crea un contexto de prueba independiente. Si se ejecuta, inicia una nueva inferencia local.
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+umask 077
+run_dir="$(mktemp -d "$HOME/.local/share/timba/fase5f-XXXXXXXX")"
+timeout 2850s env FREE_ONLY=true MAX_COST_USD=0 PYTHONPATH=. .venv/bin/python -B \
+  "$HOME/.local/share/timba/fase5f-P5chZlur/probar-ats.py" "$run_dir" 1800 3072 8192
+```
+
+## Fase 5E · Construcción y verificación ATS aisladas
+
+### Procedencia y límites
+
+Se recuperaron los resultados completos de Analista e Investigador del proyecto `3e0fd4be-84c8-4c5c-b994-53b9d1b90162` en SQLite inmutable y de solo lectura. Sus operaciones fueron `924a5488-6714-5ff1-9e23-a9a80c60e79f` y `0826c6d8-eaa6-57a1-ba8f-f783fb0c3b79`. Se utilizó el Blueprint CLI aprobado en la fase 5D, operación `2003d8c8-cadd-5cb9-a7c4-d8e997f06110`, con criterio `ATS_RECONCILIACION` y SHA-256 `7adfc745194bae121252edabe01cfbe830dd8fc8f5c187b0d68bcd5e543d45c0`. El guion coteja la procedencia y las huellas antes de construir y vuelve a verificar los archivos de origen al cerrar.
+
+Para cada intento inicial se creó un proyecto SQLite separado en `building` con esos tres resultados. Se mantuvo el orquestador de producción, con los adaptadores reales del Desarrollador y del Verificador. La solicitud del Desarrollador ocupó 4640 de los 6000 bytes permitidos, con SHA-256 `3db27748612f6b414078d617bd6fb3d22d2e91daffe862932fdc6b0b15e33ba1`. El guion comprueba que las entradas y los resultados esperados de las sondas independientes quedan fuera del contexto del modelo.
+
+Se seleccionó `qwen2.5-coder:3b` en Ollama local con la huella autorizada `f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225`. Se comprobaron Docker rootless, la imagen aprobada `sha256:7850b38084b48cb12c0b2cadba251662462e93d1f36ea8024319a7841fba7390`, 1 CPU, 512 MiB, 64 procesos, seccomp activo, usuario sin privilegios y solo la interfaz de red local en un contenedor de control. Costo de API USD 0, con `FREE_ONLY=true` y `MAX_COST_USD=0`.
+
+### Resultado real
+
+| Proyecto aislado | Plazo | Tiempo del POST | Tokens entrada / salida | Fin de Ollama | Resultado del Desarrollador |
+| --- | ---: | ---: | ---: | --- | --- |
+| `15eea668-c19f-4e18-8d20-62c376fc5a13` | 300 s | 300,042 s | Sin métricas | Sin respuesta | `timeout` al leer la respuesta de Ollama. |
+| `b0a7b298-5eca-4c24-a16b-897a5d9b186e` | 480 s | 469,209 s | 1300 / 1024 | `length` | `invalid_output`, sin reintento automático. |
+
+Los dos proyectos cerraron en `failed`. La recuperación obtuvo una respuesta real de Ollama. El proveedor informó 469,183 s en total, con 144,352 s de evaluación de entrada y 316,621 s de generación. El JSON parcial de 2276 bytes llegó a declarar `app.py`, `README.md` y `tests/test_app.py`, y se cortó dentro del contenido de la prueba. No llegó a declarar `timba.json`. La huella SHA-256 de esa respuesta parcial es `21e26ebf60f5a26723a13dd48fb20c5efb7aa462f072bcf51d1acafa0af1b8b8`.
+
+El puerto rechazó la salida por el límite de generación antes de que el constructor pudiera materializar un candidato. Resultado integral sin aprobación, cero archivos candidatos, cero reparaciones, cero ejecuciones del Verificador y de pytest del candidato, cero sondas ATS y ningún ZIP. La comprobación del contenedor de control valida el entorno de ejecución. La comprobación funcional y la publicación ATS siguen bloqueadas hasta obtener un paquete completo que respete el contrato del motor.
+
+### Cambio y regresión
+
+`OllamaBuildRunner` admite un plazo explícito de 1 a 600 segundos, acotado además por el plazo de cada solicitud. Conserva 300 segundos por defecto y la prueba de recuperación seleccionó 480. Ambos intentos usaron contexto de 4096 tokens, salida máxima de 1024 y temperatura 0. Se conservaron el límite de 6000 bytes, el presupuesto de dos reparaciones y los controles de validación y publicación.
+
+Pasaron **382 pruebas Python y dos JavaScript**. Se omitieron tres integraciones opt-in y se registró una advertencia previa de Starlette. La regresión nueva verifica el plazo por defecto, la configuración explícita, el plazo más corto de la solicitud y el rechazo de valores fuera del rango.
+
+### Evidencia y reproducción
+
+Los directorios privados `~/.local/share/timba/fase5e-hiRwSwde/` y `~/.local/share/timba/fase5e-PMgiqPlj/` contienen `evidencia.json`, la SQLite aislada, el Blueprint utilizado, un directorio de artefactos y el guion `probar-ats.py`. El directorio de recuperación conserva también `entorno.json` con las comprobaciones del contenedor de control y `respuesta-0.json` con la salida original truncada. Se puede reproducir con un directorio privado nuevo. El comando reproduce la configuración de recuperación. Para repetir el plazo original, usar `300` como último argumento y quitar `TIMBA_FASE5E_RECOVERY_FROM`.
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+umask 077
+run_dir="$(mktemp -d "$HOME/.local/share/timba/fase5e-XXXXXXXX")"
+timeout 2600s env FREE_ONLY=true MAX_COST_USD=0 PYTHONPATH=. \
+  TIMBA_FASE5E_RECOVERY_FROM=15eea668-c19f-4e18-8d20-62c376fc5a13 .venv/bin/python -B \
+  "$HOME/.local/share/timba/fase5e-PMgiqPlj/probar-ats.py" "$run_dir" 480
+```
+
+## Fase 5D · Arquitecto aislado y compuerta previa a construcción
+
+### Diagnóstico
+
+El proyecto `3e0fd4be-84c8-4c5c-b994-53b9d1b90162`, vinculado a la solicitud Deska `f7ed8eb1-b384-4f5e-a181-a5412afac39b`, completó Analista e Investigador. SQLite registra `required_format=cli`, entrada CSV, salida JSON y cero faltantes. El informe del Investigador conserva 20 hallazgos de búsqueda. El proyecto quedó en `failed` en el Arquitecto con `invalid_output` y `retryable=false`, sin llegar a construir ni verificar software. Esto confirma la fase 5C dentro del flujo real.
+
+Ollama reportó `stop` tras 638 de 1024 tokens de salida y el puerto registró la inferencia después de leer el contenido como JSON. El fallo quedó localizado en la validación Pydantic de `BlueprintDraft`. La respuesta original no fue guardada por el registro de esa ejecución, así que el campo o valor exacto que causó el rechazo sigue sin determinarse. Se reconstruyó el prompt y el esquema históricos con el código archivado y los resultados persistidos, sin llamar al modelo. Esa reconstrucción mostraba que la respuesta exigía objetos de criterio con ID, descripción y verificación, aunque las dos últimas ya venían del catálogo.
+
+### Corrección y verificación
+
+- Con catálogo, el Arquitecto devuelve `criterion_ids` en un esquema estricto. El núcleo comprueba los IDs seleccionados y materializa sus definiciones oficiales en el Blueprint. Un ID desconocido o faltante bloquea el desarrollo. Fuera de ese modo se conserva el contrato de criterios detallados. El Blueprint persistido y la solicitud que consume el Desarrollador mantienen su estructura.
+- El diagnóstico distingue contenido que no es JSON válido, salida detenida por el límite de tokens e incumplimiento del contrato. En un error de contrato solo expone campos conocidos y tipos de error. La cobertura, las políticas de seguridad y la validación previa a `building` siguen vigentes.
+- Pasaron **377 pruebas Python y dos JavaScript**. Se omitieron tres integraciones opt-in y se mantuvo una advertencia previa de Starlette. La regresión cubre JSON incompleto y mal formado, campos obligatorios ausentes, valores incompatibles, truncamiento, criterios sin cobertura y rechazo antes de construir.
+
+### Resultado real aislado
+
+Se reutilizaron desde SQLite en solo lectura los resultados completos de Analista e Investigador. La huella SHA-256 de la base original coincidió antes y después. La prueba ejecutó un solo POST de inferencia con `qwen3:1.7b` en Ollama local, desde un contexto nuevo, usando el adaptador y el validador de producción. Se conservaron contexto 8192, tope de salida 1024, temperatura 0 y plazo de 480 s. Costo de API USD 0.
+
+| Ejecución del Arquitecto | Tiempo | Tokens entrada / salida | Fin en Ollama | Resultado |
+| --- | ---: | ---: | --- | --- |
+| Histórica, en la fábrica | 151,83 s | 1158 / 638 | `stop` | JSON leído por el puerto y rechazado por el contrato. |
+| Fase 5D, aislada | 113,16 s | 1103 / 166 | `stop` | Blueprint válido, compuerta previa aprobada y solicitud compatible con el constructor. |
+
+El esquema serializado pasó de 1252 a 898 bytes y el mensaje de usuario de 4767 a 4606 bytes, tomando como base la reconstrucción histórica. La prueba aislada generó un Blueprint `cli`, enfoque `build` y criterio `ATS_RECONCILIACION`. Describe la conciliación de dos CSV por clave textual, faltantes, duplicados, diferencias y la salida JSON. Declara `app.py`, `timba.json`, README y pruebas. Conserva el perfil de integridad, frontera de entrada y aritmética financiera del núcleo.
+
+La comprobación de compatibilidad preparó la solicitud real que recibiría `OllamaBuildRunner`. Su prompt ocupó 4640 bytes y quedó dentro del límite de 6000. Los datos de las sondas permanecieron fuera de la solicitud. La prueba se detuvo antes de inferir con Coder, escribir una transición a `building` o ejecutar el Verificador. La primera construcción ATS y su verificación real quedan para una fase posterior.
+
+### Evidencia y reproducción
+
+En `~/.local/share/timba/fase5d-BQyWfbOL/` quedan `qwen3.json` con el prompt, esquema, respuesta original, métricas y resultado, `blueprint.json` validado y `prompt-historico-reconstruido.json`. El guion conserva los UUID de los resultados de origen y abre SQLite en modo inmutable y de solo lectura.
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+run_dir="$(mktemp -d "$HOME/.local/share/timba/fase5d-XXXXXXXX")"
+timeout 510s env FREE_ONLY=true MAX_COST_USD=0 PYTHONPATH=. .venv/bin/python -B \
+  "$HOME/.local/share/timba/fase5d-BQyWfbOL/probar-arquitecto.py" qwen3:1.7b "$run_dir/qwen3.json"
+```
+
+## Fase 5C · Requisitos del Analista y revalidación aislada
+
+### Causa y corrección
+
+En la fase 5B llegó íntegra la solicitud original. El prompt pedía separar faltantes y restricciones, pero el contrato agrupaba la semántica en listas libres. El modelo confundió entregables y criterios indicados con insumos ausentes e interpretó como exportación el CSV de entrada. El orquestador recibió esa lista y aplicó su compuerta normal de `requirements_incomplete`.
+
+El Analista mantiene la interpretación por modelo y devuelve campos separados para insumos, entregables, formatos de entrada y salida, criterios y decisiones delegadas. Se conservan `required_format`, las restricciones, los supuestos y `missing_indispensable`. La comprobación determinista reconoce declaraciones explícitas y actúa solo sobre contradicciones verificables. Un nombre ya indicado responde a una pregunta sobre el nombre y no prueba que exista el contenido del archivo. Los insumos que el usuario se comprometió a proporcionar, las afirmaciones ambiguas y los datos sin evidencia suficiente permanecen pendientes. Las decisiones semánticas se transmiten al Arquitecto y al Desarrollador. Una exportación CSV explícita mantiene los controles correspondientes.
+
+El orquestador conserva la decisión de bloquear antes del Investigador si hay información indispensable. El doble que reproduce la respuesta exacta de 5B confirma que el proyecto llega al Investigador cuando se resuelven los falsos faltantes. Otras pruebas conservan un faltante real y comprueban los casos de datos sintéticos, archivos de entrada, entregables, criterios, alternativas y CSV de salida. Pasaron **368 pruebas Python y dos JavaScript**. Se omitieron tres opt-in y se mantuvo una advertencia previa de Starlette.
+
+### Pruebas aisladas
+
+| Modelo | Tiempo real | Tokens entrada / salida | Resultado |
+| --- | ---: | ---: | --- |
+| `qwen3:1.7b` | 168,69 s | 537 / 583 | Completó la inferencia. Conservó CLI, CSV de entrada, JSON de salida, README, `timba.json` y `ATS_RECONCILIACION`. Marcó como faltantes el nombre `app.py` y las pruebas. |
+| `qwen2.5-coder:3b` | 240,12 s | Sin métricas devueltas | Agotó el plazo y quedó sin respuesta evaluable. |
+
+Se realizó un solo POST de inferencia por modelo con la solicitud original. Ambos usaron el adaptador de producción `_StructuredOllama`, `LocalJsonModel`, `ModelRouter` y el validador de `Analyst`. El perfil fue Ollama en loopback, contexto 8192, salida máxima 1024, temperatura 0 y plazo 240 s. Costo de API USD 0.
+
+Tras identificar los dos falsos faltantes residuales de Qwen3, se extendió la comprobación a nombres de archivo elegidos explícitamente y a las pruebas solicitadas como entregable. La revalidación sin red de la respuesta original de Qwen3, comprobada por SHA-256 y sin alterar sus bytes, aprobó las siete comprobaciones con la implementación final. El resultado favorable es de revalidación offline. La confirmación en vivo de ese ajuste queda pendiente. No se ejecutó la fábrica completa ni se creó un proyecto.
+
+`ModelRouter` selecciona entre proveedores ya configurados y el puerto Ollama local admite el modelo configurado. El modelo podría seleccionarse por agente al inyectar distintos puertos locales mediante los constructores existentes. La composición actual comparte Qwen3 en los agentes estructurados y conserva Coder para construcción. Se recomienda mantener esa configuración. El timeout de Coder deja su calidad de interpretación sin evaluar.
+
+### Evidencia y comandos
+
+En `~/.local/share/timba/fase5c-ubXa8Jvn/` quedan `qwen3.json`, `coder.json` y `revalidacion-offline.json`. Cada ejecución en vivo conserva el estado observado y sus métricas disponibles. El archivo de revalidación apunta a la huella de la respuesta original. Los guiones archivados ejecutan únicamente la operación que indica su nombre.
+
+Prueba aislada en una ejecución posterior, desde la raíz del repositorio:
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+run_dir="$(mktemp -d "$HOME/.local/share/timba/fase5c-XXXXXXXX")"
+timeout 265s env FREE_ONLY=true MAX_COST_USD=0 PYTHONPATH=. .venv/bin/python -B \
+  "$HOME/.local/share/timba/fase5c-ubXa8Jvn/probar-analista.py" qwen3:1.7b "$run_dir/qwen3.json"
+```
+
+Fábrica completa, para una fase posterior:
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+timeout 3500s bash "$HOME/.local/share/timba/fase5b-S09VZXG0/reproduccion/reproducir-fase5b.sh"
+```
+
+## Fase 5B · Ejecución real ATS detenida en el Analista
+
+**Resultado.** La única demostración de esta fase creó el proyecto `6ab5f7b1-4ba5-4d67-8c56-fa6e5a41eadc`, vinculado a la solicitud Deska `8ebc96b2-e2f5-4e6a-8cda-e4f3747c5946`. SQLite guardó el estado terminal `failed` en la revisión 3 con el evento `requirements_incomplete` y el código `invalid_input`. El Analista conservó `required_format=cli`. La respuesta estructurada de `qwen3:1.7b` llegó sin timeout, pero marcó como indispensables ausentes `ATS_RECONCILIACION`, el README de uso y `timba.json`. La solicitud ya incluía los tres. Una comprobación con un doble confirmó que el Analista recibía íntegro el mismo texto de SQLite.
+
+El Analista también marcó `csv_export=true` aunque los CSV eran entradas y la salida solicitada era JSON. La interrupción ocurrió por `missing_indispensable`. La marca de exportación CSV queda registrada como otro error de interpretación. La corrección pendiente es distinguir requisitos y entregables solicitados de insumos faltantes, y distinguir archivos de entrada de formatos de exportación. La compuerta de información indispensable sigue actuando sobre el resultado real del Analista.
+
+| Agente | Resultado | Tiempo de etapa | Tokens entrada / salida |
+| --- | --- | ---: | ---: |
+| Analista | `required_format=cli`, respuesta estructurada con falsos faltantes. | 99,05 s | 409 / 352 |
+| Investigador | Etapa sin ejecutar. | — | — |
+| Arquitecto | Etapa sin ejecutar. | — | — |
+| Desarrollador | Etapa sin ejecutar. `qwen2.5-coder:3b` quedó configurado para construcción. | — | — |
+| Verificador | Etapa sin ejecutar. | — | — |
+
+- **Verificación previa.** Antes de crear el proyecto pasaron 354 pruebas Python y dos JavaScript. Pytest omitió tres integraciones opt-in y emitió una advertencia previa de Starlette. Docker 29.10.2 respondió en el contexto rootless con cgroup v2 y seccomp. Se fijó la imagen aprobada `sha256:7850b38084b48cb12c0b2cadba251662462e93d1f36ea8024319a7841fba7390`. Ollama 0.40.21 reportó ambos modelos instalados. SearXNG devolvió un resultado JSON para una consulta pública de preflight. El runtime local confirmó disponibilidad con su catálogo de aceptación ATS, su validador y su resolución de entregas.
+- **Parámetros.** `ats-ollama-local-v5b` usó la composición existente. El Analista pidió contexto de 8192, salida máxima de 1024 tokens y plazo de 240 s. El Investigador y el Arquitecto conservaron 180 s y 480 s. El runner de construcción conservó contexto de 4096, salida máxima de 1024 y tope de 300 s. La demo usó `FREE_ONLY=true`, `MAX_COST_USD=0` y Ollama en loopback. Costo de API USD 0. OpenCode conserva su composición principal.
+- **Investigación y entrega.** Hubo cero búsquedas del proyecto y cero fuentes leídas. SQLite conserva cero reparaciones, sin candidatos ni referencias aprobadas. Las pruebas del candidato, las sondas ATS y la descarga del ZIP quedaron sin ejecutar. El código del Community Panel importó el estado exportado de esquema 1 y mostró `invalid_input` con una lista vacía de aplicaciones. La comprobación del panel se hizo en Node con almacenamiento de prueba.
+- **Evidencia.** El directorio privado `~/.local/share/timba/fase5b-S09VZXG0/` conserva `request.json`, `state.json`, `events.json`, `timba.sqlite3`, `services.log`, `resumen-etapas.json`, `deska-status.json` y `compatibilidad-panel.json`. El guion reutilizado añade observación de las métricas y revisiones sin sustituir respuestas, relajar validaciones ni incluir datos de las sondas en el registro operativo.
+
+**Comando exacto de reproducción.** El guion archivado usa el checkout actual, crea un proyecto nuevo en SQLite privada y termina al alcanzar un estado terminal. Durante la fase 5B se ejecutó una sola vez.
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+timeout 3500s bash "$HOME/.local/share/timba/fase5b-S09VZXG0/reproduccion/reproducir-fase5b.sh"
+```
+
+## Fase 5A · Formato obligatorio y validación antes de construir
+
+**Causa raíz.** En la fase 5, el Analista guardaba requisitos como texto, sin un campo para el formato. El Arquitecto podía devolver cualquier valor de `SoftwareFormat` aun con un catálogo de alcance menor. El orquestador avanzaba a `building` cuando el resultado del agente era válido como JSON. La comprobación de cobertura añadida por Matu en `6cdd617` operaba ya dentro del puerto de construcción. La reproducción de solo lectura del diseño histórico `web_app` ahora obtiene `validation_failed` con «El formato obligatorio es cli. El diseño eligió web_app.».
+
+- **Contrato de análisis y diseño.** `Analysis.required_format` es opcional. El núcleo lo deriva de solicitudes afirmativas directas y deja abiertas las alternativas, condiciones y menciones incidentales. Reconoce CLI, web, aplicación local, extensión, ERP, script e integración. El Arquitecto recibe requisitos y restricciones, y su esquema limita el formato y los IDs al alcance autorizado cuando hay catálogo. El significado y la interfaz del criterio se toman de la definición canónica. Las sondas, sus entradas y el oráculo permanecen en la validación del operador.
+- **Transición determinista.** El orquestador valida el `Blueprint` antes de `building` y vuelve a comprobar los checkpoints reanudados de construcción o reparación. Rechaza las contradicciones explícitas de formato, los IDs desconocidos u omitidos, los sistemas sin autorización y las carencias de cobertura, incluido el perfil de seguridad. El evento `design_rejected` guarda rol, operación si existe, código y causa. El diseño observado queda disponible en SQLite. El rechazo termina en `failed` y conserva el presupuesto de dos reparaciones de código. El flujo carece de una transición autorizada de revisión del diseño.
+- **Compatibilidad.** Las composiciones M05 de OpenCode y Ollama reutilizan `CriterionTestRunner.coverage_issues`. Se mantienen los controles del puerto de construcción, `TrustedDeployment`, los cuatro puertos y los resolutores existentes. Los proyectos nuevos pasan formato, requisitos y restricciones en `specification.user_requirements`. Un análisis histórico sin el nuevo campo conserva la forma previa de su `BuildRequest` para que el UUID y la huella de la solicitud sigan siendo compatibles al reanudar.
+- **Tamaño de prompts.** Con la misma solicitud y el estado de investigación de la fase 5, la reproducción sin inferencia midió el mensaje de usuario JSON sin el esquema. El Analista pasó de 1.616 a 1.459 bytes y el Arquitecto de 6.835 a 4.089 bytes. El último recibió siete fichas distintas de las 20 almacenadas. El resumen prioriza lecturas directas, conserva sus etiquetas y referencias originales y limita el contexto a ocho fichas distintas. Se retiró la instrucción que duplicaba el prompt de diseño en el transporte. Se conservaron los modelos, plazos y límites de tokens. La latencia y los tokens efectivos se medirán en la próxima ejecución.
+- **Investigación.** Los 20 resultados anteriores siguen en SQLite como `search_hit`. Los tres enlaces enviados al lector estaban fuera de la lista `docs.python.org` y quedaron con `read_error=invalid_input`. El texto web, los títulos y las URLs permanecen en el informe. El diseño usa señales cerradas y mantiene la distinción entre hallazgo y lectura. Una lectura por sí sola no verifica su contenido.
+- **Git y traspaso.** En la comparación local, `feature/juan-core` partió de `fee284f` y la referencia de seguimiento `origin/feature/matu-core` estaba en `349998b`. Esta última era ancestro de Juan, con 0 commits de Matu pendientes y 4 commits exclusivos de Juan. La fase 5A conserva los cambios locales de la fase 5. La referencia se comparó sin consultar el servidor. Las zonas de Matu editadas son agentes, prompts, orquestador y composición de puertos. La compuerta previa de Matu sigue disponible en ambos motores.
+- **Verificación.** 354 pruebas Python aprobadas, tres opt-in omitidas y una advertencia previa de Starlette. Dos pruebas JavaScript aprobadas. La regresión usó dobles para las inferencias, la búsqueda y los constructores. Incluye ambos caminos ATS, web con catálogo propio, formato delegado o ambiguo, controles M10, sondas privadas, reanudación e idempotencia. Se comprobó el diseño histórico en modo lectura. La generación ATS y la medición real de rendimiento quedan para la siguiente ejecución.
+
+**Comando de la siguiente ejecución.** El guion de operación, revisado con `bash -n`, selecciona `timba.runtime.deployment:create_local_runtime` desde el checkout actual, usa `FREE_ONLY=true` y `MAX_COST_USD=0` y crea una SQLite nueva en un directorio privado. Lee Ollama por loopback y usa el SearXNG autorizado. En esta fase solo se comprobó la sintaxis del guion.
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+bash "$HOME/.local/share/timba/fase5-4t4SKXxc/reproduccion/reproducir-fase5.sh"
+```
+
+## Fase 5 · Primera ejecución ATS con el runtime local
+
+### Resultado e integración
+
+**El flujo ATS quedó bloqueado antes de generar código.** El último proyecto, `e1158c3c-2348-4d7d-a74b-d550b6380c34`, cerró en `failed` en la revisión 6 de SQLite. Se completaron Analista, Investigador y Arquitecto. El Desarrollador recibió la construcción y la compuerta de cobertura la detuvo con `validation_failed` antes de invocar `qwen2.5-coder:3b`. La validación de un candidato ATS, el Verificador y la entrega quedaron sin ejecutar. SQLite registra cero reparaciones y ninguna referencia aceptada. No hubo archivos candidatos ni ZIP.
+
+La nueva composición explícita [`create_local_runtime`](timba/runtime/deployment.py) usa `RuntimeBindings` con modelo y ejecutores locales. Reutiliza los cinco adaptadores, Model Router, orquestador, SQLite, `OllamaBuildRunner`, `CriterionTestRunner`, la imagen Docker rootless y `ApprovedArtifactResolver`. El puerto de construcción comprueba UUID de operación, fase, intento, reserva local, diseño persistido, cobertura y referencia previa. OpenCode conserva su composición principal. El catálogo público llega al Arquitecto y los CSV y valores esperados permanecen bajo control del Verificador. Las inferencias realizadas usaron `qwen3:1.7b` por loopback. La composición de desarrollo seleccionó `qwen2.5-coder:3b`. Costo de API USD 0.
+
+| Proyecto | Composición | Resultado |
+| --- | --- | --- |
+| `1f7070be-43eb-4c19-9195-0126e207448e` | `ats-ollama-local-v1` | Timeout del Analista a los 120,12 s. |
+| `fcf64768-c412-4855-afbd-621fdff3e916` | `ats-ollama-local-v2` | Analista e Investigador completados con el esquema JSON aplicado en Ollama. Timeout del Arquitecto a los 240,13 s. |
+| `e1158c3c-2348-4d7d-a74b-d550b6380c34` | `ats-ollama-local-v3` | Diseño devuelto con plazo de 480 s e instrucción de brevedad. El puerto de construcción rechazó la cobertura a los 0,02 s. |
+
+| Etapa del tercer proyecto | Resultado observado | Tiempo de etapa | Tokens entrada / salida |
+| --- | --- | ---: | ---: |
+| Analista | Requisitos registrados y sin datos indispensables pendientes. | 112,07 s | 443 / 301 |
+| Investigador | 20 hallazgos de SearXNG. Cinco por categoría de documentación, normativa, código abierto y soluciones comerciales. | 36,81 s | 130 / 117 |
+| Arquitecto | Diseño `web_app`, enfoque `reuse`, con `ATS_RECONCILIACION`, `CLI_INTERFACE`, `README` y `RESULT_JSON`. | 304,04 s | 1650 / 589 |
+| Desarrollador | Intento 0 rechazado por cobertura antes de inferir. | 0,02 s | — |
+| Verificador | Sin candidato para validar. | — | — |
+
+El lector de fuentes tenía solo `docs.python.org` autorizado. Los tres primeros enlaces quedaron fuera de esa lista y se registraron como `search_hit` con `read_error=invalid_input`. Se conservaron los 20 títulos, URLs y extractos en los resultados privados. La búsqueda usó los temas públicos «conciliación contable» y «CSV», sin enviar el texto de la solicitud ni las entradas del oráculo.
+
+### Bloqueo y contrato para coordinar con Matu
+
+El Arquitecto devolvió `web_app` y los tres IDs adicionales aunque la solicitud pedía CLI y el único par habilitado era `(cli, ATS_RECONCILIACION)`. `RuntimeBindings.acceptance_catalog` comunica la cobertura disponible al Arquitecto. La construcción exige un diseño cuyo formato y criterio correspondan a las sondas habilitadas, y para `web_app` también faltarían `input_boundary`, `network_boundary` y `web_access`. El error persiste como mensaje estructurado y saneado. Las reparaciones del orquestador se aplican después de una validación reparable sobre un candidato publicado.
+
+El contrato que conviene acordar en la transición de diseño es representar el formato exigido por la solicitud y el conjunto de IDs autorizados como restricciones del perfil de ejecución. Para esta demo son `Blueprint.format=cli` y la cobertura obligatoria de `ATS_RECONCILIACION`. Un ID adicional debe tener su sonda asociada o quedar explícitamente pendiente antes de autorizar el cambio a `building`. El núcleo conserva el texto canónico, el perfil M10 y las observaciones independientes. La composición de Juan mantiene la compuerta de cobertura. Los componentes de Matu permanecen a la espera de esa coordinación.
+
+### Reproducción y evidencia
+
+El directorio privado de la última ejecución es `~/.local/share/timba/fase5-4t4SKXxc/`. Contiene la solicitud y sus UUID, SQLite, `events.json`, `state.json`, `resumen-etapas.json` con las fuentes y los tokens registrados, `services.log`, el estado exportado y la prueba de compatibilidad del panel. Los otros dos directorios son `fase5-xCMFpIdX` y `fase5-IDStsh3W` dentro del mismo almacén. El resumen de cada uno conserva el timeout real y los resultados disponibles. El arranque usó Docker rootless con cgroup v2, seccomp y la imagen fijada por SHA-256. El preflight de SearXNG respondió y se verificaron ambos modelos instalados.
+
+Desde la raíz del checkout, el guion conserva la configuración exacta, levanta la API M10 en loopback con token efímero, registra un proyecto nuevo y guarda la evidencia hasta el estado terminal. Usa `TIMBA_RUNTIME_FACTORY=timba.runtime.deployment:create_local_runtime`, `TIMBA_M05_LOCAL_RUNTIME_ID=ats-ollama-local-v3`, `FREE_ONLY=true` y `MAX_COST_USD=0`.
+
+```bash
+cd /home/juan/Documentos/hackrepo/Deskathon-
+bash "$HOME/.local/share/timba/fase5-4t4SKXxc/reproduccion/reproducir-fase5.sh"
+```
+
+Deska bloqueó la exportación mientras el estado fue `analyzing`. Las tres exportaciones terminales de esquema 1 se importaron con el módulo real del Community Panel en Node y almacenamiento de prueba. `read_status` devolvió el error persistido y `list_apps` devolvió una lista vacía. SQLite conserva los eventos completos. La comprobación de esta sesión llegó hasta el código del panel. La importación en Deska Desktop queda pendiente. [Pruebas del panel en Desktop](https://www.deska.dev/docs/panel-debugging)
+
+**Regresión.** 323 pruebas Python aprobadas, tres opt-in omitidas por defecto y una advertencia de deprecación de Starlette. Dos pruebas JavaScript aprobadas. La sonda opt-in de Docker rootless pasó por separado con la imagen fijada.
 
 ## Fase 4C · Evaluación de un modelo local de programación
 

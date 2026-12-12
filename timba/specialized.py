@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Literal, TypeVar
@@ -17,13 +17,15 @@ from . import prompts
 from .agents import AgentSet, CancellationCheck
 from .contracts import (
     AgentResult, AgentRole, AgentTask, BuildRequest, BuildResponse, BuildRunner,
-    Contract, ErrorCode, Failure, JsonData, ModelProvider, ModelRequest, ModelResponse,
+    Contract, ErrorCode, Failure, JsonData, ModelProvider, ModelRequest, ModelResponse, ProjectState,
     RuntimeFailure, SearchProvider, SearchRequest, SearchResponse, SecurityControlId, Stage,
     TestRequest, TestRunner, Text, Timeout, ValidationResult,
 )
 
 from .environment import EnvironmentExplorer
+from .formats import SoftwareFormat, declared_design_format, explicit_format
 from .public_research import PublicSourceReader
+from .requirements import explicit_requirements
 from .security import CREDENTIALS, SecurityProfile, profile_for, security_approved
 
 MAX_MODEL_BYTES = 32_768
@@ -46,10 +48,21 @@ class PrivacyPolicy(Contract):
     public_input_confirmed: StrictBool = False
 
 
-class Analysis(Contract):
+_SEMANTIC_REQUIREMENTS = (
+    "user_inputs", "deliverables", "input_formats", "output_formats", "acceptance_criteria", "delegated_decisions",
+)
+
+
+class _AnalysisDraft(Contract):
     summary: Text
     requirements: Annotated[list[Text], Field(max_length=30)]
     constraints: Annotated[list[Text], Field(max_length=30)] = Field(default_factory=list)
+    user_inputs: Annotated[list[Text], Field(max_length=20)] = Field(default_factory=list)
+    deliverables: Annotated[list[Text], Field(max_length=20)] = Field(default_factory=list)
+    input_formats: Annotated[list[Text], Field(max_length=8)] = Field(default_factory=list)
+    output_formats: Annotated[list[Text], Field(max_length=8)] = Field(default_factory=list)
+    acceptance_criteria: Annotated[list[Text], Field(max_length=20)] = Field(default_factory=list)
+    delegated_decisions: Annotated[list[Text], Field(max_length=12)] = Field(default_factory=list)
     missing_indispensable: Annotated[list[Text], Field(max_length=10)] = Field(default_factory=list)
     assumptions: Annotated[list[Text], Field(max_length=20)] = Field(default_factory=list)
     financial_data: StrictBool = False
@@ -57,9 +70,13 @@ class Analysis(Contract):
 
     @model_validator(mode="after")
     def actionable_requirements(self):
-        if not (self.requirements or self.missing_indispensable):
+        if not (self.requirements or self.deliverables or self.missing_indispensable):
             raise ValueError("An analysis needs requirements or indispensable missing facts")
         return self
+
+
+class Analysis(_AnalysisDraft):
+    required_format: SoftwareFormat | None = None
 
 
 class ResearchCategory(StrEnum):
@@ -109,15 +126,6 @@ class ResearchReport(Contract):
     assumptions: list[Text] = Field(default_factory=list)
 
 
-class SoftwareFormat(StrEnum):
-    WEB_APP = "web_app"
-    EXTENSION = "extension"
-    ERP_MODULE = "erp_module"
-    SCRIPT = "script"
-    CLI = "cli"
-    INTEGRATION = "integration"
-
-
 class Approach(StrEnum):
     REUSE = "reuse"
     ADAPT = "adapt"
@@ -137,28 +145,49 @@ class AcceptanceCriterion(Contract):
 AcceptanceCatalog = Mapping[SoftwareFormat, tuple[AcceptanceCriterion, ...]]
 
 
-class BlueprintDraft(Contract):
+class _BlueprintOutline(Contract):
     format: SoftwareFormat
     approach: Approach
     summary: Text
     target_system: Text | None = None
     evidence_refs: Annotated[list[Annotated[int, Field(ge=1)]], Field(max_length=30)] = Field(default_factory=list)
     deliverables: Annotated[list[Text], Field(min_length=1, max_length=30)]
+
+    @model_validator(mode="after")
+    def require_system_for_integration(self):
+        if self.format in {SoftwareFormat.ERP_MODULE, SoftwareFormat.INTEGRATION} and not self.target_system:
+            raise ValueError("ERP modules and integrations require an authorized target system")
+        return self
+
+
+def _require_distinct_criteria(ids: list[str]) -> None:
+    if len(ids) != len({ident.casefold() for ident in ids}):
+        raise ValueError("Acceptance criteria must have distinct identifiers")
+
+
+class BlueprintDraft(_BlueprintOutline):
     acceptance_criteria: Annotated[list[AcceptanceCriterion], Field(min_length=1, max_length=30)]
 
     @model_validator(mode="after")
-    def complete_blueprint(self):
-        ids = [item.id.casefold() for item in self.acceptance_criteria]
-        if len(ids) != len(set(ids)):
-            raise ValueError("Acceptance criteria must have distinct identifiers")
-        if self.format in {SoftwareFormat.ERP_MODULE, SoftwareFormat.INTEGRATION} and not self.target_system:
-            raise ValueError("ERP modules and integrations require an authorized target system")
+    def require_distinct_criteria(self):
+        _require_distinct_criteria([item.id for item in self.acceptance_criteria])
+        return self
+
+
+class _CatalogBlueprintDraft(_BlueprintOutline):
+    criterion_ids: Annotated[list[CriterionId], Field(min_length=1, max_length=30)]
+
+    @model_validator(mode="after")
+    def require_distinct_criteria(self):
+        _require_distinct_criteria(self.criterion_ids)
         return self
 
 
 class Blueprint(BlueprintDraft):
     security_profile: SecurityProfile | None = None
 
+
+DesignCoverage = Callable[[Blueprint], list[str]]
 
 def _fail(code: ErrorCode, message: str) -> RuntimeFailure:
     return RuntimeFailure(Failure(code=code, message=message))
@@ -192,12 +221,13 @@ def _structured(
     is_cancelled: CancellationCheck,
     *,
     timeout_seconds: Timeout,
+    response_schema: JsonData | None = None,
 ) -> T:
     _check_cancelled(is_cancelled)
     if not (privacy.model_is_local or task.project_id in privacy.external_model_projects):
         raise _fail(ErrorCode.UNAVAILABLE, "No hay autorización para enviar datos a este proveedor de modelos.")
     prompt = json.dumps(
-        {"instruction": instruction, "input": data, "response_schema": schema.model_json_schema()},
+        {"instruction": instruction, "input": data, "response_schema": response_schema if response_schema is not None else schema.model_json_schema()},
         ensure_ascii=False, separators=(",", ":"),
     )
     if len(prompt.encode("utf-8")) > MAX_MODEL_BYTES:
@@ -215,7 +245,17 @@ def _structured(
     try:
         parsed = schema.model_validate_json(response.text)
     except ValidationError as exc:
-        raise _fail(ErrorCode.INVALID_OUTPUT, "El modelo no devolvió el JSON estructurado esperado.") from exc
+        issues = exc.errors(include_input=False, include_context=False, include_url=False)
+        if any(issue["type"] == "json_invalid" for issue in issues):
+            raise _fail(ErrorCode.INVALID_OUTPUT, "El contenido del modelo no es JSON válido.") from None
+        # Unknown field names and all input values come from the model and stay out of diagnostics.
+        details = set()
+        for issue in issues:
+            field = next(iter(issue["loc"]), None)
+            kind = issue["type"]
+            details.add(f"{field}: {kind}" if field in schema.model_fields else kind)
+        raise _fail(ErrorCode.INVALID_OUTPUT, f"El JSON no cumple el contrato {schema.__name__}. "
+                                           f"{', '.join(sorted(details))}.") from None
     if CREDENTIALS.search(json.dumps(parsed.model_dump(mode="json"), ensure_ascii=False)):
         raise _fail(ErrorCode.INVALID_OUTPUT, "La respuesta del modelo contiene posibles credenciales.")
     return parsed
@@ -230,6 +270,13 @@ def _result(task: AgentTask, **fields) -> AgentResult:
     return AgentResult(operation_id=task.operation_id, role=task.role, ok=True, **fields)
 
 
+def _merge_observed(explicit: tuple[str, ...], suggested: list[str], limit: int) -> list[str]:
+    entries: dict[str, str] = {}
+    for value in (*explicit, *suggested):
+        entries.setdefault(value.casefold(), value)
+    return list(entries.values())[:limit]
+
+
 class Analyst:
     role = AgentRole.ANALYST
 
@@ -240,10 +287,27 @@ class Analyst:
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         analysis = _structured(
-            self.model, self.privacy, task, prompts.ANALYST, {"brief": task.brief}, Analysis, is_cancelled,
+            self.model, self.privacy, task, prompts.ANALYST, {"brief": task.brief}, _AnalysisDraft, is_cancelled,
             timeout_seconds=self.timeout_seconds,
         )
-        return _result(task, outputs=analysis.model_dump(mode="json"))
+        explicit = explicit_requirements(task.brief)
+        data = analysis.model_dump()
+        data["deliverables"] = _merge_observed(explicit.deliverables, analysis.deliverables, 20)
+        data["acceptance_criteria"] = _merge_observed(explicit.criteria, analysis.acceptance_criteria, 20)
+        data["input_formats"] = list(explicit.input_formats) or analysis.input_formats
+        data["output_formats"] = list(explicit.output_formats) or analysis.output_formats
+        csv_deliverable = any(item.casefold().endswith(".csv") for item in explicit.deliverables)
+        if explicit.output_formats:
+            data["csv_export"] = "csv" in explicit.output_formats or csv_deliverable
+        else:
+            data["csv_export"] = analysis.csv_export or csv_deliverable or any(
+                item.casefold() == "csv" for item in analysis.output_formats
+            )
+        for field in ("user_inputs", "missing_indispensable"):
+            data[field] = [item for item in data[field] if not explicit.contradicts_missing(item)]
+        return _result(task, outputs=Analysis(
+            **data, required_format=explicit_format(task.brief),
+        ).model_dump(mode="json"))
 
 
 def _source_url(value: str) -> str | None:
@@ -378,6 +442,28 @@ def _declared_license(url: str | None) -> str | None:
     return _LICENSE_URLS.get((parsed.netloc.lower(), parsed.path.rstrip("/")))
 
 
+def _research_context(report: ResearchReport) -> JsonData:
+    # Preserve real provenance and stable source indices; omit titles, URLs and untrusted text.
+    ranked = sorted(enumerate(report.sources, start=1), key=lambda pair: pair[1].verification != EvidenceOrigin.SOURCE_READ)
+    sources = []
+    seen = set()
+    for index, item in ranked:
+        signals = {
+            "category": item.category, "verification": item.verification,
+            "declared_license": _declared_license(item.license),
+            "technical_signals": _mentions(item.evidence, _TECHNICAL_SIGNALS),
+            "capability_mentions": _mentions(item.evidence, _CAPABILITY_MENTIONS),
+            "standard_mentions": _mentions(item.evidence, _STANDARD_MENTIONS),
+        }
+        key = json.dumps(signals, sort_keys=True)
+        if key not in seen:
+            seen.add(key)
+            sources.append({"ref": index, **signals})
+        if len(sources) == 8:
+            break
+    return {"status": report.status, "categories_queried": report.categories_queried, "sources": sources}
+
+
 class Architect:
     role = AgentRole.ARCHITECT
 
@@ -386,12 +472,14 @@ class Architect:
         *, timeout_seconds: Timeout = 60, acceptance_catalog: AcceptanceCatalog | None = None,
         require_security: bool = False,
         security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] | None = None,
+        design_coverage: DesignCoverage | None = None,
     ):
         self.model = model
         self.privacy = privacy
         self.timeout_seconds = timeout_seconds
         self.environment = environment
-        self.acceptance_catalog = acceptance_catalog or {}
+        self.acceptance_catalog = {format: criteria for format, criteria in (acceptance_catalog or {}).items() if criteria}
+        self.design_coverage = design_coverage
         self.require_security = require_security
         self.security_by_format = security_by_format or {}
 
@@ -402,45 +490,70 @@ class Architect:
             if self.environment is not None else {"resources": [], "systems": []}
         )
         analysis = _prior(task, AgentRole.ANALYST)
+        required_format = explicit_format(task.brief)
+        available = self.acceptance_catalog
+        if required_format and available:
+            if required_format not in available:
+                raise _fail(ErrorCode.VALIDATION_FAILED, f"El formato solicitado {required_format} carece de cobertura autorizada.")
+            available = {required_format: available[required_format]}
         try:
             research = ResearchReport.model_validate(_prior(task, AgentRole.RESEARCHER))
         except ValidationError:
             if analysis:
                 raise _fail(ErrorCode.INVALID_OUTPUT, "El informe de investigación no tiene el formato esperado.") from None
             research = ResearchReport(status="not_available")
-        # Externally sourced titles, excerpts and page text never become model input.
-        summary = {
-            "status": research.status,
-            "categories_queried": research.categories_queried,
-            "sources": [
-                {"ref": index, "category": item.category, "verification": item.verification,
-                 "declared_license": _declared_license(item.license),
-                 "technical_signals": _mentions(item.evidence, _TECHNICAL_SIGNALS),
-                 "capability_mentions": _mentions(item.evidence, _CAPABILITY_MENTIONS),
-                 "standard_mentions": _mentions(item.evidence, _STANDARD_MENTIONS)}
-                for index, item in enumerate(research.sources, start=1)
-            ],
+        summary = _research_context(research)
+        requirements = {
+            key: analysis[key] for key in (*_SEMANTIC_REQUIREMENTS, "requirements", "constraints", "assumptions",
+                                          "financial_data", "csv_export") if analysis.get(key)
         }
-        context = {"analysis": analysis or {"legacy_brief": task.brief},
-                   "research_summary": summary, "environment": environment}
-        if self.acceptance_catalog:
+        if not analysis:
+            requirements["legacy_brief"] = task.brief
+        requirements["required_format"] = required_format
+        context = {"analysis": requirements, "research_summary": summary, "environment": environment}
+        if available:
             context["authorized_acceptance"] = {
                 format: [criterion.model_dump(mode="json") for criterion in criteria]
-                for format, criteria in self.acceptance_catalog.items()
+                for format, criteria in available.items()
             }
-        blueprint = _structured(
-            self.model, self.privacy, task, prompts.ARCHITECT,
-            context,
-            BlueprintDraft, is_cancelled,
-            timeout_seconds=self.timeout_seconds,
-        )
-        if any(ref > len(summary["sources"]) for ref in blueprint.evidence_refs):
+        allowed_formats = tuple(available) or ((required_format,) if required_format else ())
+        schema = (_CatalogBlueprintDraft if available else BlueprintDraft).model_json_schema()
+        if allowed_formats:
+            schema["properties"]["format"] = {"type": "string", "enum": list(allowed_formats)}
+            del schema["$defs"]["SoftwareFormat"]
+        if available:
+            criterion_ids = schema["properties"]["criterion_ids"]
+            criterion_ids["items"] = {
+                "type": "string", "enum": sorted({item.id for criteria in available.values() for item in criteria}),
+            }
+            if len(available) == 1:
+                count = len(next(iter(available.values())))
+                criterion_ids.update(minItems=count, maxItems=count)
+            draft = _structured(
+                self.model, self.privacy, task, prompts.ARCHITECT, context, _CatalogBlueprintDraft, is_cancelled,
+                timeout_seconds=self.timeout_seconds, response_schema=schema,
+            )
+            if required_format and draft.format != required_format:
+                raise _fail(ErrorCode.VALIDATION_FAILED,
+                            f"El formato obligatorio es {required_format}. El diseño eligió {draft.format}.")
+            authorized = {item.id.casefold(): item for item in available.get(draft.format, ())}
+            unknown = [ident for ident in draft.criterion_ids if ident.casefold() not in authorized]
+            if unknown:
+                raise _fail(ErrorCode.VALIDATION_FAILED,
+                            f"Criterios sin cobertura autorizada para {draft.format}: {', '.join(unknown)}.")
+            blueprint = BlueprintDraft(
+                **draft.model_dump(exclude={"criterion_ids"}),
+                acceptance_criteria=[authorized[ident.casefold()] for ident in draft.criterion_ids],
+            )
+        else:
+            blueprint = _structured(
+                self.model, self.privacy, task, prompts.ARCHITECT, context, BlueprintDraft, is_cancelled,
+                timeout_seconds=self.timeout_seconds, response_schema=schema,
+            )
+        if set(blueprint.evidence_refs) - {item["ref"] for item in summary["sources"]}:
             raise _fail(ErrorCode.INVALID_OUTPUT, "El blueprint citó una referencia de investigación inexistente.")
         if blueprint.target_system and blueprint.target_system not in {system["id"] for system in environment["systems"]}:
             raise _fail(ErrorCode.INVALID_OUTPUT, "El blueprint eligió un sistema no autorizado.")
-        # The operator owns the meaning of an authorized ID. Model text cannot relabel a test.
-        authorized = {item.id.casefold(): item for item in self.acceptance_catalog.get(blueprint.format, ())}
-        chosen = [authorized.get(item.id.casefold(), item) for item in blueprint.acceptance_criteria]
         profile = None
         if self.require_security:
             required = list(self.security_by_format.get(blueprint.format, ()))
@@ -453,10 +566,53 @@ class Architect:
                 target_system=blueprint.target_system, resources=len(environment["resources"]),
                 extra=tuple(required),
             )
-        outputs = blueprint.model_copy(update={"acceptance_criteria": chosen}).model_dump(mode="json")
+        outputs = blueprint.model_dump(mode="json")
         if profile is not None:
             outputs["security_profile"] = profile.model_dump(mode="json")
         return _result(task, outputs=outputs)
+
+    def design_failure(self, project: ProjectState, result: AgentResult | None) -> Failure | None:
+        if result is None or not result.ok or result.role != AgentRole.ARCHITECT:
+            return Failure(code=ErrorCode.INVALID_OUTPUT, message="Falta el diseño del Arquitecto.")
+        try:
+            blueprint = Blueprint.model_validate(result.outputs)
+        except ValidationError:
+            return Failure(code=ErrorCode.INVALID_OUTPUT, message="El diseño registrado no cumple el contrato Blueprint.")
+        required = explicit_format(project.brief)
+        if required and blueprint.format != required:
+            return Failure(
+                code=ErrorCode.VALIDATION_FAILED,
+                message=f"El formato obligatorio es {required}. El diseño eligió {blueprint.format}.",
+            )
+
+        issues = []
+        if self.acceptance_catalog:
+            authorized = {item.id.casefold(): item for item in self.acceptance_catalog.get(blueprint.format, ())}
+            if not authorized:
+                issues.append(f"El formato {blueprint.format} carece de cobertura autorizada.")
+            chosen = {item.id.casefold(): item for item in blueprint.acceptance_criteria}
+            issues.extend(f"{item.id}: criterio sin cobertura autorizada para {blueprint.format}."
+                          for key, item in chosen.items() if key not in authorized)
+            issues.extend(f"{item.id}: falta el criterio obligatorio."
+                          for key, item in authorized.items() if key not in chosen)
+            issues.extend(f"{item.id}: la definición no corresponde al catálogo autorizado."
+                          for key, item in chosen.items() if key in authorized and item != authorized[key])
+        if required or self.acceptance_catalog:
+            declared = {format for text in (blueprint.summary, *blueprint.deliverables)
+                        if (format := declared_design_format(text)) and format != blueprint.format}
+            if declared:
+                issues.append(f"El diseño {blueprint.format} declara entregables incompatibles: {', '.join(sorted(declared))}.")
+        if blueprint.target_system:
+            systems = self.environment.discover(project_id=project.id).systems if self.environment else ()
+            if blueprint.target_system not in {system.id for system in systems}:
+                issues.append("El diseño seleccionó un sistema no autorizado.")
+        if self.require_security and blueprint.security_profile is None:
+            issues.append("El diseño registrado carece del perfil de seguridad obligatorio.")
+        if not issues and self.design_coverage is not None:
+            issues = self.design_coverage(blueprint)
+        if issues:
+            return Failure(code=ErrorCode.VALIDATION_FAILED, message=" ".join(issues))
+        return None
 
 
 class Developer:
@@ -477,6 +633,13 @@ class Developer:
             "instructions": prompts.DEVELOPER,
             "verification_instructions": prompts.VERIFIER,
         }
+        analysis = _prior(task, AgentRole.ANALYST)
+        # Preserve the exact BuildRequest of operations started before this field existed.
+        if "required_format" in analysis:
+            specification["user_requirements"] = {
+                **{key: analysis[key] for key in ("required_format", "requirements", "constraints") if key in analysis},
+                **{key: analysis[key] for key in _SEMANTIC_REQUIREMENTS if analysis.get(key)},
+            }
         candidates = []
         if task.stage == Stage.REPAIRING:
             validation = ValidationResult.model_validate(task.inputs["results"]["validator"]["validation"])
@@ -553,17 +716,20 @@ def create_specialized_agents(
     acceptance_catalog: AcceptanceCatalog | None = None,
     require_security: bool = False,
     security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] | None = None,
+    design_coverage: DesignCoverage | None = None,
 ) -> AgentSet:
     policy = privacy if privacy is not None else PrivacyPolicy()
     timeouts = inference_timeouts if inference_timeouts is not None else InferenceTimeouts()
     developer = Developer(build, policy)
+    architect = Architect(
+        model, policy, environment, timeout_seconds=timeouts.architect, acceptance_catalog=acceptance_catalog,
+        require_security=require_security, security_by_format=security_by_format, design_coverage=design_coverage,
+    )
     return AgentSet(
         analyst=Analyst(model, policy, timeout_seconds=timeouts.analyst),
         researcher=Researcher(model, search, policy, source_reader, timeout_seconds=timeouts.researcher),
-        architect=Architect(
-            model, policy, environment, timeout_seconds=timeouts.architect, acceptance_catalog=acceptance_catalog,
-            require_security=require_security, security_by_format=security_by_format,
-        ),
+        architect=architect,
+        design_check=architect.design_failure,
         builder=developer,
         repairer=_DeveloperRepair(developer),
         validator=Verifier(test, policy, require_security=require_security),

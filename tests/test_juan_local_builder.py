@@ -233,3 +233,85 @@ def test_configuration_rejects_remote_or_paid_mode(tmp_path, monkeypatch, key, v
     monkeypatch.setenv(key, value)
     with pytest.raises(ValueError):
         OllamaBuildRunner.from_env(ArtifactStore(tmp_path))
+
+
+@pytest.mark.parametrize(("options", "requested", "expected"), [
+    ({}, 600, 300),
+    ({"max_seconds": 480}, 600, 480),
+    ({"max_seconds": 480}, 40, 40),
+])
+def test_local_build_timeout_is_bounded_by_configuration_and_request(tmp_path, options, requested, expected):
+    from timba.runtime.local_builder import OllamaBuildRunner
+
+    transport, calls = transport_for(package())
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), Ollama(request=transport), **options)
+    runner.build(make_request(timeout_seconds=requested))
+    assert [method for method, *_ in calls] == ["GET", "POST"]
+    assert expected - 5 < calls[-1][2] <= expected
+    assert calls[-1][-1]["options"] == {"num_ctx": 4096, "num_predict": 1024, "temperature": 0}
+
+
+@pytest.mark.parametrize("cap", [0, 1801])
+def test_local_build_rejects_unbounded_timeouts(tmp_path, cap):
+    from timba.runtime.local_builder import OllamaBuildRunner
+
+    with pytest.raises(ValueError, match="plazo"):
+        OllamaBuildRunner(ArtifactStore(tmp_path), Ollama(), max_seconds=cap)
+
+
+def test_configured_development_budget_reaches_ollama(tmp_path):
+    from timba.runtime.local_builder import OllamaBuildRunner
+
+    transport, calls = transport_for(package())
+    provider = Ollama(request=transport, context_tokens=8192, development_max_tokens=3072)
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), provider, max_seconds=1800)
+    runner.build(make_request(timeout_seconds=1800))
+    assert [method for method, *_ in calls] == ["GET", "POST"]
+    assert 1795 < calls[-1][2] <= 1800
+    assert calls[-1][-1]["options"] == {"num_ctx": 8192, "num_predict": 3072, "temperature": 0}
+
+
+@pytest.mark.parametrize("options", [{"context_tokens": 4096, "development_max_tokens": 3072},
+                                    {"context_tokens": 8192, "development_max_tokens": 4097}])
+def test_development_budget_requires_context_headroom(options):
+    with pytest.raises(ValueError, match="salida"):
+        Ollama(**options)
+
+
+@pytest.mark.parametrize("task,json_schema", [("analysis", {"type": "object"}), ("development", None)])
+def test_development_budget_only_expands_structured_development(task, json_schema):
+    from timba.runtime.models import ModelCall
+
+    transport, calls = transport_for(package())
+    provider = Ollama(request=transport, context_tokens=8192, development_max_tokens=3072)
+    with pytest.raises(RuntimeFailure, match="límite local"):
+        provider.generate(ModelCall(
+            operation_id=uuid4(), prompt="Prueba", task=task, json_schema=json_schema,
+            response_format="json", max_tokens=3072,
+        ))
+    assert calls == []
+
+
+def test_local_prompt_omits_only_canonical_agent_instructions(tmp_path):
+    from timba import prompts
+    from timba.runtime.local_builder import OllamaBuildRunner
+
+    transport, calls = transport_for(package())
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), Ollama(request=transport))
+    specification = {
+        "instructions": prompts.DEVELOPER,
+        "verification_instructions": prompts.VERIFIER,
+        "blueprint": {"acceptance_criteria": [{"id": "public", "verification": "Verificar CLI"}]},
+        "user_requirements": {"requirements": ["Entregar README y pruebas"]},
+    }
+    runner.build(make_request(specification=specification))
+    messages = calls[-1][-1]["messages"]
+    assert "JSON compacto" in messages[0]["content"]
+    assert json.loads(messages[1]["content"])["specification"] == {
+        k: specification[k] for k in ("blueprint", "user_requirements")
+    }
+    custom = {**specification, "verification_instructions": "Verificación adicional obligatoria"}
+    runner.build(make_request(specification=custom))
+    assert json.loads(calls[-1][-1]["messages"][1]["content"])["specification"]["verification_instructions"] == (
+        custom["verification_instructions"]
+    )
