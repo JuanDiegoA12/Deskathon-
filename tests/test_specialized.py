@@ -182,6 +182,51 @@ def test_privacy_blocks_unknown_models_and_unapproved_queries(tmp_path):
     assert not search.requests
 
 
+def test_researcher_constrains_topics_to_the_project_allowlist(tmp_path):
+    from timba.m05_runtime import LocalJsonModel
+    from timba.runtime.deployment import _StructuredOllama
+    from timba.runtime.models import ModelRouter
+
+    research_inputs = []
+
+    def transport(method, url, *, timeout, headers, payload):
+        assert method == "POST" and url == "http://127.0.0.1:11434/api/chat"
+        data = json.loads(payload["messages"][-1]["content"])["input"]
+        if "brief" in data:
+            response = analysis()
+        elif "public_topics" in data:
+            research_inputs.append(data)
+            topics = payload["format"]["$defs"]["ResearchQuery"]["properties"]["topics"]
+            # Replay the class of failure with a synthetic expansion if the schema is unconstrained.
+            choices = topics["items"].get("enum", ["CSV duplicados"])
+            response = {"queries": [{"category": "documentation", "topics": choices}]}
+        else:
+            response = blueprint()
+        return {"model": "qwen3:1.7b", "done": True, "message": {"content": json.dumps(response)}}
+
+    model = LocalJsonModel(ModelRouter(_StructuredOllama(request=transport)))
+    search = Search()
+    policy = PrivacyPolicy(model_is_local=True, runners_are_local=True, public_search_topics=("CSV",))
+    result, events = execute(tmp_path, model, search, privacy=policy)
+
+    assert result.stage == Stage.COMPLETED, result.error
+    assert any(event.stage == Stage.DESIGNING for event in events)
+    assert research_inputs == [{"public_topics": ["CSV"]}]
+    assert [request.query for request in search.requests] == ["CSV documentación oficial técnica"]
+
+
+def test_researcher_rejects_entire_plan_if_transport_ignores_topic_enum(tmp_path):
+    plan = {"queries": [
+        {"category": "documentation", "topics": ["conciliación"]},
+        {"category": "open_source", "topics": ["cliente-NO-PUBLICAR"]},
+    ]}
+    search = Search()
+    result, _ = execute(tmp_path, Model(analysis(), plan), search)
+    assert result.error.code == ErrorCode.INVALID_OUTPUT
+    assert "temas no autorizados" in result.error.message
+    assert not search.requests
+
+
 def test_developer_repairs_through_same_runner_and_revalidates_new_artifacts(tmp_path):
     model = Model(analysis(), {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}, blueprint())
     build = Build()

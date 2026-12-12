@@ -1,5 +1,11 @@
 # Progreso
 
+## Fase 6B · Temas de búsqueda autorizados del Investigador
+
+- En la segunda ejecución de la demo en Fedora, AG01 terminó y AG02 falló con `invalid_output`. La interfaz mostró «El plan de búsqueda incluye temas no autorizados». El esquema del Investigador aceptaba cualquier texto y el núcleo lo rechazaba al contrastar el plan con la lista del proyecto.
+- AG02 ahora incluye en el esquema solo los temas autorizados para el proyecto. El núcleo sigue comprobando el plan completo antes de llamar al buscador y rechaza cualquier tema nuevo si un proveedor ignora el esquema. El transporte controlado de Ollama reproduce la clase de fallo y comprueba el avance al Arquitecto con `CSV`.
+- Pasaron 482 pruebas Python y dos de Node. Tres integraciones optativas quedaron omitidas. Pendiente publicar con autorización y repetir en Fedora para confirmar la búsqueda real. [Guion de la demo](docs/DEMO.md#arranque-en-fedora).
+
 ## Fase 6A · Corrección del Analista
 
 - Juan confirmó el preflight en Fedora. En la primera ejecución real de `CSV_DUPLICADOS`, el proyecto `dd307e47-868b-4141-82ef-4edeb611beeb` terminó en `failed` con `requirements_incomplete` e `invalid_input`. AG01 registró `ok=true` para `20e98716-63cb-57eb-a437-7ebd80bf9148`. El Investigador y las etapas posteriores no se ejecutaron.

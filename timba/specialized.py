@@ -359,10 +359,14 @@ class Researcher:
         approved = {topic.casefold(): topic for topic in self.privacy.public_search_topics}
         if not approved:
             raise _fail(ErrorCode.UNAVAILABLE, "No hay temas públicos autorizados para la búsqueda.")
+        topics = list(approved.values())
+        schema = QueryPlan.model_json_schema()
+        query_fields = schema["$defs"]["ResearchQuery"]["properties"]
+        query_fields["topics"]["items"]["enum"] = topics
         plan = _structured(
             self.model, self.privacy, task, prompts.RESEARCHER,
-            {"public_topics": list(approved.values())}, QueryPlan, is_cancelled,
-            timeout_seconds=self.timeout_seconds,
+            {"public_topics": topics}, QueryPlan, is_cancelled,
+            timeout_seconds=self.timeout_seconds, response_schema=schema,
         )
         queries = []
         for item in plan.queries:
