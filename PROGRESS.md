@@ -1,5 +1,9 @@
 # Progreso
 
+## Distribución de escritorio x86-64
+
+El constructor incluye Fedora Cloud, la exportación Docker aprobada de Juan y las dependencias Python fijadas por SHA-256. El invitado prepara los modelos y los servicios locales. El lanzador de escritorio conserva la biblioteca en el disco privado. La demo manual de Juan conserva su expediente por ejecución. Se comprobó un arranque QEMU con SELinux, lectura del medio NoCloud y entrada al aprovisionamiento en una prueba sin red. La instalación limpia completa en cada sistema y el ZIP de AG05 en una ejecución real siguen pendientes. [Instalación y construcción](packaging/portable/README.md).
+
 ## Arranque de la demostración
 
 El lanzador reserva 127.0.0.1:8000 antes de crear un expediente o ejecutar el preflight. Si el puerto está ocupado, muestra el motivo y termina. Uvicorn recibe el mismo socket reservado. La regresión controlada pasó con 500 pruebas Python y tres integraciones optativas omitidas. La repetición real de AG04 en Fedora sigue pendiente.

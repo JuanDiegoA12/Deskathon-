@@ -30,7 +30,7 @@ import re
 import tempfile
 import uvicorn
 from pathlib import Path
-from timba.demo_listener import reserve_listener
+from timba.demo_listener import prepare_workspace, reserve_listener
 from time import monotonic
 from uuid import uuid4
 
@@ -43,10 +43,12 @@ from timba.runtime.sandbox import DockerSandbox
 from timba.storage import SQLiteStore
 
 listener = reserve_listener()
-demo_dir = Path(tempfile.mkdtemp(prefix="timba-fase6-", dir=Path.home())).resolve()
+demo_dir = prepare_workspace(Path.home(), persistent=os.getenv("TIMBA_PORTABLE_LIBRARY") == "1")
 os.environ["TIMBA_DB"] = str(demo_dir / "proyectos.sqlite3")
 root = demo_dir / "artefactos"
-root.mkdir(mode=0o700)
+root.mkdir(mode=0o700, exist_ok=True)
+if root.is_symlink() or not root.is_dir():
+    raise SystemExit("El almacén de artefactos debe ser un directorio local.")
 os.environ["TIMBA_M05_ARTIFACT_ROOT"] = str(root)
 print(f"Expediente local de la demo {demo_dir}")
 image = os.environ["TIMBA_M05_DOCKER_IMAGE"]
@@ -124,7 +126,9 @@ except (OSError, ValueError) as error:
     raise SystemExit(f"Preflight detenido: {error}") from None
 
 token = secrets.token_urlsafe(32)
-(demo_dir / "token").write_text(token + "\n", encoding="ascii")
+with tempfile.NamedTemporaryFile(mode="w", encoding="ascii", dir=demo_dir, delete=False) as private:
+    private.write(token + "\n")
+os.replace(private.name, demo_dir / "token")
 os.environ["TIMBA_API_TOKEN"] = token
 print("Preflight aprobado con costo de API USD 0.")
 print(f"Abre http://127.0.0.1:8000 e introduce el token del archivo privado {demo_dir}/token")

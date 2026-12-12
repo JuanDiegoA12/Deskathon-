@@ -14,3 +14,15 @@ def test_demo_reserves_exclusive_loopback_socket_until_uvicorn_takes_over():
             reserve_listener(port)
     with reserve_listener(port):
         pass
+
+
+def test_installed_library_persists_and_fedora_demo_creates_new_files(tmp_path):
+    from timba.demo_listener import prepare_workspace
+
+    installed = prepare_workspace(tmp_path, persistent=True)
+    marker = installed / "proyectos.sqlite3"
+    marker.write_text("existente")
+    assert prepare_workspace(tmp_path, persistent=True) == installed
+    assert marker.read_text() == "existente"
+    assert installed.stat().st_mode & 0o777 == 0o700
+    assert prepare_workspace(tmp_path, persistent=False) != prepare_workspace(tmp_path, persistent=False)

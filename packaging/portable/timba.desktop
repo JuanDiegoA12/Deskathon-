@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Timba
+Comment=Fábrica local de software
+Exec=/usr/bin/timba-portable
+Terminal=false
+Categories=Development;

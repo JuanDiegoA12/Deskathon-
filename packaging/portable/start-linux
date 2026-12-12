@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -eu
+umask 077
+data="${XDG_DATA_HOME:-$HOME/.local/share}/timba-portable"
+media=/usr/share/timba-portable
+mkdir -p "$data"
+exec 9>"$data/launch.lock"
+flock -n 9 || { zenity --info --text="Timba ya está abierto."; exit 0; }
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+    zenity --error --text="Timba necesita virtualización KVM disponible para tu usuario. Revisa la virtualización del equipo."
+    exit 1
+fi
+cd "$data"
+if [[ ! -e fedora.qcow2 ]]; then
+    disk=$(mktemp ./preparacion-XXXXXXXX)
+    trap 'rm -f -- "$disk"' EXIT
+    cp --sparse=always "$media/fedora.qcow2" "$disk"
+    qemu-img resize -f qcow2 "$disk" 48G
+    mv -T "$disk" fedora.qcow2
+fi
+if ! qemu-system-x86_64 -name Timba -accel kvm -cpu host -smp 4 -m 8192 \
+    -drive file=fedora.qcow2,format=qcow2,if=virtio -cdrom "$media/seed.iso" \
+    -nic user,model=virtio-net-pci -vga std -display gtk -serial vc; then
+    zenity --error --text="No se pudo iniciar el entorno Fedora de Timba. Comprueba que el equipo tenga 8 GB de memoria disponibles y KVM habilitado."
+    exit 1
+fi
