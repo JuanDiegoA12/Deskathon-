@@ -25,7 +25,7 @@
 
 - Presupuesto de APIs del producto de USD 0. Usa proveedores gratuitos y evita activar servicios de pago. Instala complementos solo con autorización.
 - Protege secretos y datos privados. Envía información privada únicamente con autorización y ejecuta código generado o no confiable solo en un entorno seguro autorizado. Mantén los controles de seguridad y sus validaciones.
-- Reporta solo investigaciones y pruebas reales. Evita operaciones destructivas y solicita autorización antes de cambiar `main` o hacer push.
+- Reporta solo investigaciones y pruebas reales. Evita operaciones destructivas. La autorización vigente de Matu cubre pushes normales fast-forward a `feature/matu-core` de cambios verificados, con los controles de identidad y secretos. Los cambios a `main` u otras ramas requieren autorización expresa. Conserva `feature/juan-core` y los respaldos.
 
 ## Seguridad de la entrega
 

@@ -188,6 +188,7 @@ class Blueprint(BlueprintDraft):
 
 
 DesignCoverage = Callable[[Blueprint], list[str]]
+PrepareDesign = Callable[[BlueprintDraft, tuple[str, ...]], BlueprintDraft]
 
 def _fail(code: ErrorCode, message: str) -> RuntimeFailure:
     return RuntimeFailure(Failure(code=code, message=message))
@@ -496,6 +497,7 @@ class Architect:
         require_security: bool = False,
         security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] | None = None,
         design_coverage: DesignCoverage | None = None,
+        prepare_design: PrepareDesign | None = None,
     ):
         self.model = model
         self.privacy = privacy
@@ -503,6 +505,7 @@ class Architect:
         self.environment = environment
         self.acceptance_catalog = {format: criteria for format, criteria in (acceptance_catalog or {}).items() if criteria}
         self.design_coverage = design_coverage
+        self.prepare_design = prepare_design
         self.require_security = require_security
         self.security_by_format = security_by_format or {}
 
@@ -514,11 +517,18 @@ class Architect:
         )
         analysis = _prior(task, AgentRole.ANALYST)
         required_format = explicit_format(task.brief)
+        explicit = explicit_requirements(task.brief)
         available = self.acceptance_catalog
         if required_format and available:
             if required_format not in available:
                 raise _fail(ErrorCode.VALIDATION_FAILED, f"El formato solicitado {required_format} carece de cobertura autorizada.")
             available = {required_format: available[required_format]}
+        if available and explicit.criteria:
+            requested = {criterion.casefold() for criterion in explicit.criteria}
+            available = {format: criteria for format, criteria in available.items()
+                         if requested <= {criterion.id.casefold() for criterion in criteria}}
+            if not available:
+                raise _fail(ErrorCode.VALIDATION_FAILED, "El catálogo activo no cubre todos los criterios solicitados.")
         try:
             research = ResearchReport.model_validate(_prior(task, AgentRole.RESEARCHER))
         except ValidationError:
@@ -541,11 +551,20 @@ class Architect:
             }
         allowed_formats = tuple(available) or ((required_format,) if required_format else ())
         schema = (_CatalogBlueprintDraft if available else BlueprintDraft).model_json_schema()
+        fields = schema["properties"]
+        references = [item["ref"] for item in summary["sources"]]
+        fields["evidence_refs"]["maxItems"] = len(references)
+        if references:
+            fields["evidence_refs"]["items"]["enum"] = references
+        systems = [system["id"] for system in environment["systems"]]
+        fields["target_system"] = {"type": "null", "default": None}
+        if systems:
+            fields["target_system"] = {"anyOf": [{"type": "string", "enum": systems}, {"type": "null"}], "default": None}
         if allowed_formats:
-            schema["properties"]["format"] = {"type": "string", "enum": list(allowed_formats)}
+            fields["format"] = {"type": "string", "enum": list(allowed_formats)}
             del schema["$defs"]["SoftwareFormat"]
         if available:
-            criterion_ids = schema["properties"]["criterion_ids"]
+            criterion_ids = fields["criterion_ids"]
             criterion_ids["items"] = {
                 "type": "string", "enum": sorted({item.id for criteria in available.values() for item in criteria}),
             }
@@ -573,10 +592,12 @@ class Architect:
                 self.model, self.privacy, task, prompts.ARCHITECT, context, BlueprintDraft, is_cancelled,
                 timeout_seconds=self.timeout_seconds, response_schema=schema,
             )
-        if set(blueprint.evidence_refs) - {item["ref"] for item in summary["sources"]}:
+        if set(blueprint.evidence_refs) - set(references):
             raise _fail(ErrorCode.INVALID_OUTPUT, "El blueprint citó una referencia de investigación inexistente.")
-        if blueprint.target_system and blueprint.target_system not in {system["id"] for system in environment["systems"]}:
+        if blueprint.target_system and blueprint.target_system not in systems:
             raise _fail(ErrorCode.INVALID_OUTPUT, "El blueprint eligió un sistema no autorizado.")
+        if self.prepare_design is not None:
+            blueprint = self.prepare_design(blueprint, explicit.deliverables)
         profile = None
         if self.require_security:
             required = list(self.security_by_format.get(blueprint.format, ()))
@@ -614,6 +635,8 @@ class Architect:
             if not authorized:
                 issues.append(f"El formato {blueprint.format} carece de cobertura autorizada.")
             chosen = {item.id.casefold(): item for item in blueprint.acceptance_criteria}
+            if any(item.casefold() not in chosen for item in explicit_requirements(project.brief).criteria):
+                issues.append("El diseño no cubre todos los criterios solicitados.")
             issues.extend(f"{item.id}: criterio sin cobertura autorizada para {blueprint.format}."
                           for key, item in chosen.items() if key not in authorized)
             issues.extend(f"{item.id}: falta el criterio obligatorio."
@@ -641,10 +664,12 @@ class Architect:
 class Developer:
     role = AgentRole.BUILDER
 
-    def __init__(self, runner: BuildRunner, privacy: PrivacyPolicy, *, timeout_seconds: Timeout = 600):
+    def __init__(self, runner: BuildRunner, privacy: PrivacyPolicy, *, timeout_seconds: Timeout = 600,
+                 use_planned_deliverables: bool = False):
         self.runner = runner
         self.privacy = privacy
         self.timeout_seconds = timeout_seconds
+        self.use_planned_deliverables = use_planned_deliverables
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         _check_cancelled(is_cancelled)
@@ -664,6 +689,8 @@ class Developer:
                 **{key: analysis[key] for key in ("required_format", "requirements", "constraints") if key in analysis},
                 **{key: analysis[key] for key in _SEMANTIC_REQUIREMENTS if analysis.get(key)},
             }
+            if self.use_planned_deliverables:
+                specification["user_requirements"]["deliverables"] = blueprint.deliverables
         candidates = []
         if task.stage == Stage.REPAIRING:
             validation = ValidationResult.model_validate(task.inputs["results"]["validator"]["validation"])
@@ -742,13 +769,16 @@ def create_specialized_agents(
     security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] | None = None,
     design_coverage: DesignCoverage | None = None,
     build_timeout_seconds: Timeout = 600,
+    prepare_design: PrepareDesign | None = None,
 ) -> AgentSet:
     policy = privacy if privacy is not None else PrivacyPolicy()
     timeouts = inference_timeouts if inference_timeouts is not None else InferenceTimeouts()
-    developer = Developer(build, policy, timeout_seconds=build_timeout_seconds)
+    developer = Developer(build, policy, timeout_seconds=build_timeout_seconds,
+                          use_planned_deliverables=prepare_design is not None)
     architect = Architect(
         model, policy, environment, timeout_seconds=timeouts.architect, acceptance_catalog=acceptance_catalog,
         require_security=require_security, security_by_format=security_by_format, design_coverage=design_coverage,
+        prepare_design=prepare_design,
     )
     return AgentSet(
         analyst=Analyst(model, policy, timeout_seconds=timeouts.analyst),

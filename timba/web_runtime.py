@@ -20,7 +20,8 @@ from .environment import AuthorizedResource, AuthorizedSystem, EnvironmentExplor
 from .public_research import PublicSourceReader
 from .security import CREDENTIALS
 from .specialized import (
-    AcceptanceCatalog, DesignCoverage, InferenceTimeouts, PrivacyPolicy, SoftwareFormat, Topic, create_specialized_agents,
+    AcceptanceCatalog, DesignCoverage, InferenceTimeouts, PrepareDesign, PrivacyPolicy, SoftwareFormat, Topic,
+    create_specialized_agents,
 )
 
 _SENSITIVE = re.compile(
@@ -110,6 +111,7 @@ class RuntimeBindings:
     security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] = field(default_factory=dict)
     design_coverage: DesignCoverage | None = None
     build_timeout_seconds: Timeout = 600
+    prepare_design: PrepareDesign | None = None
 
     def __post_init__(self):
         ports = ((self.model, "generate"), (self.search, "search"), (self.build, "build"), (self.test, "test"))
@@ -172,6 +174,7 @@ class RuntimeBindings:
             inference_timeouts=self.inference_timeouts, acceptance_catalog=self.acceptance_catalog,
             require_security=True, security_by_format=self.security_by_format, design_coverage=self.design_coverage,
             build_timeout_seconds=self.build_timeout_seconds,
+            prepare_design=self.prepare_design,
         )
 
 

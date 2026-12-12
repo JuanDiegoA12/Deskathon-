@@ -234,6 +234,13 @@ class Validator:
             counts = ("executed", "passed", "failed", "skipped", "errors")
             total = total.model_copy(update={key: getattr(total, key) + getattr(report, key) for key in counts})
             if result.exit_code or not report.passed or report.skipped or report.errors or report.failed:
-                checks.append("Las pruebas obligatorias fallaron, se omitieron o no se ejecutaron.")
+                if len(manifest.tests) == 1:
+                    suite = manifest.tests[0]
+                    if report.failed and not (report.errors or report.skipped):
+                        checks.append(f"{manifest.entrypoint} · Fallaron aserciones de la suite {suite}.")
+                    else:
+                        checks.append(f"{suite} · La suite tuvo errores, omisiones o ninguna prueba aprobada.")
+                else:
+                    checks.append("Las pruebas obligatorias fallaron, se omitieron o no se ejecutaron.")
         self._save(request, total, start)
         return ValidationResult(passed=not checks, repairable=bool(checks), checks=checks or ["Validación aprobada."])

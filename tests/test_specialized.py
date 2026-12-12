@@ -261,6 +261,23 @@ def test_architect_can_build_for_an_explicitly_enabled_system(tmp_path):
     assert build.requests[0].specification["blueprint"]["target_system"] == "odoo"
 
 
+@pytest.mark.parametrize("with_evidence", [False, True])
+def test_architect_schema_constrains_evidence_and_authorized_systems(tmp_path, with_evidence):
+    plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
+    hits = [SearchHit(title="Fuente", url="https://example.invalid/ref")] if with_evidence else []
+    model = Model(analysis(), plan, blueprint(evidence_refs=[1] if with_evidence else []))
+    environment = EnvironmentExplorer(systems=[AuthorizedSystem(id="odoo", enabled=True),
+                                               AuthorizedSystem(id="oculto", enabled=False)])
+    result, _ = execute(tmp_path, model, Search(hits), environment=environment)
+
+    assert result.stage == Stage.COMPLETED
+    properties = model.requests[-1]["response_schema"]["properties"]
+    assert properties["evidence_refs"]["maxItems"] == int(with_evidence)
+    if with_evidence:
+        assert properties["evidence_refs"]["items"]["enum"] == [1]
+    assert properties["target_system"]["anyOf"] == [{"type": "string", "enum": ["odoo"]}, {"type": "null"}]
+
+
 def test_unclassified_runners_receive_no_blueprint(tmp_path):
     plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
     model = Model(analysis(), plan, blueprint())
@@ -500,12 +517,15 @@ def _catalog_outline(format, criterion, **overrides):
 
 @pytest.mark.parametrize(("brief", "selected", "criterion", "mandatory"), [
     ("Crea una CLI en Python.", "cli", "ATS_RECONCILIACION", "cli"),
+    ("Crea una aplicación local CLI en Python.", "cli", "ATS_RECONCILIACION", "cli"),
     ("Quiero una aplicación web para revisar archivos.", "web_app", "WEB_REVISAR", "web_app"),
     ("Elige el formato más adecuado para revisar archivos.", "web_app", "WEB_REVISAR", None),
 ])
 def test_blueprint_passes_only_after_authorized_design(tmp_path, brief, selected, criterion, mandatory):
     plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
-    model = Model(analysis(), plan, _catalog_outline(selected, criterion))
+    model = Model(analysis(), plan, _catalog_outline(selected, criterion, **(
+        {"summary": "Aplicación local CLI para conciliar movimientos."} if selected == "cli" else {}
+    )))
     build = Build()
     catalog = _authorized_catalog()
     result, events = execute(
@@ -527,6 +547,18 @@ def test_blueprint_passes_only_after_authorized_design(tmp_path, brief, selected
     assert criterion in properties["criterion_ids"]["items"]["enum"]
     assert build.requests[0].specification["user_requirements"]["requirements"] == ["Conciliar dos archivos"]
     assert result.results[AgentRole.ARCHITECT].outputs["format"] == selected
+
+
+def test_explicit_criterion_cannot_be_replaced_by_another_catalogue(tmp_path):
+    catalogue = _authorized_catalog()
+    plan = {"queries": [{"category": "documentation", "topics": ["conciliación"]}]}
+    model = Model(analysis(), plan, _catalog_outline("cli", "ATS_RECONCILIACION"))
+    build = Build()
+    result, _ = execute(tmp_path, model, Search(), build=build, acceptance_catalog=catalogue,
+                       brief="Crea una CLI. Usa el criterio CSV_DUPLICADOS.")
+    assert result.stage == Stage.FAILED and result.error.code == ErrorCode.VALIDATION_FAILED
+    assert "criterio" in result.error.message
+    assert not build.requests and len(model.requests) == 2
 
 
 @pytest.mark.parametrize(("brief", "draft", "expected"), [
@@ -1011,6 +1043,15 @@ def test_text_flag_stays_separate_from_output_and_other_flags():
     assert out["requirements"] == ["Recibe un texto XML mediante --raw", "Exporta un archivo XML"]
     assert out["acceptance_criteria"] == ["La entrada de texto XML mediante --raw es obligatoria"]
     assert out["input_formats"] == ["texto xml"] and out["output_formats"] == ["xml"]
+
+
+def test_named_serialized_content_does_not_turn_into_disk_files():
+    out = _run_analysis(
+        "Crea una CLI para conciliar dos CSV. Recibe el contenido de cada listado en --csv-a y --csv-b.",
+        analysis(requirements=["Recibe dos archivos CSV en disco"]),
+    )
+    assert out["requirements"] == ["Recibe dos textos CSV mediante --csv-a y --csv-b"]
+    assert out["input_formats"] == ["texto csv"]
 
 
 def test_optional_csv_output_remains_in_the_security_profile_inputs():

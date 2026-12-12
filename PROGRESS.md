@@ -1,10 +1,16 @@
 # Progreso
 
+## Fase 6C · Revisión integral de la demostración
+
+- AG01 conserva las entradas de texto incluso si el modelo las describe como archivos en disco. AG02 limita los temas al catálogo autorizado. AG03 solo puede citar las referencias presentadas y los sistemas habilitados, interpreta correctamente «aplicación local CLI» y rechaza un catálogo que carece de un criterio pedido explícitamente.
+- La demo concilia las rutas pedidas y el punto de entrada de las sondas antes de registrar el diseño. Reutiliza el manifiesto del constructor modular. AG04 comprueba los bytes UTF-8 que publica. AG05 distingue fallos de aserciones de problemas de la suite y aporta al constructor un archivo concreto para reparar.
+- Las revisiones independientes reprodujeron los defectos de diseño, construcción y validación. La regresión completa aprobó 492 pruebas Python y dos de Node. Tres integraciones reales optativas quedaron omitidas. La prueba HTTP recorre la demo, verifica el plan privado, cubre una reparación y comprueba la huella y los archivos del ZIP con transportes y sandbox dobles. Pendiente repetir en Fedora con el runtime real.
+
 ## Fase 6B · Temas de búsqueda autorizados del Investigador
 
 - En la segunda ejecución de la demo en Fedora, AG01 terminó y AG02 falló con `invalid_output`. La interfaz mostró «El plan de búsqueda incluye temas no autorizados». El esquema del Investigador aceptaba cualquier texto y el núcleo lo rechazaba al contrastar el plan con la lista del proyecto.
 - AG02 ahora incluye en el esquema solo los temas autorizados para el proyecto. El núcleo sigue comprobando el plan completo antes de llamar al buscador y rechaza cualquier tema nuevo si un proveedor ignora el esquema. El transporte controlado de Ollama reproduce la clase de fallo y comprueba el avance al Arquitecto con `CSV`.
-- Pasaron 482 pruebas Python y dos de Node. Tres integraciones optativas quedaron omitidas. Pendiente publicar con autorización y repetir en Fedora para confirmar la búsqueda real. [Guion de la demo](docs/DEMO.md#arranque-en-fedora).
+- Pasaron 482 pruebas Python y dos de Node. Tres integraciones optativas quedaron omitidas. La revisión 6C integra esta corrección. [Guion de la demo](docs/DEMO.md#arranque-en-fedora).
 
 ## Fase 6A · Corrección del Analista
 

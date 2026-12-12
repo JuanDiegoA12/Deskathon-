@@ -12,9 +12,11 @@ import sys
 import warnings
 from dataclasses import dataclass, field
 from decimal import Decimal
+from io import BytesIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from time import monotonic, time
+from tokenize import detect_encoding
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
@@ -41,6 +43,7 @@ _PROMPT_BYTES = 6000
 _MODULAR_INFERENCE_LIMIT = 3
 _ALLOWED_SUFFIXES = {".py", ".md", ".json"}
 _PORTABLE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.-]*)*")
+_PATH_LABEL = re.compile(rf"^`?({_PORTABLE.pattern}\.(?:py|md|json))`?:\s+\S")
 _RESERVED = {"timba.json", "opencode.json", "opencode.jsonc", "agents.md"}
 _SYSTEM = (
     "Entrega solo un objeto JSON compacto con manifest y files. Genera archivos Python completos, "
@@ -138,22 +141,43 @@ def _model_specification(specification: dict) -> dict:
     return result
 
 
-def _modular_manifest(specification: dict) -> Manifest:
+def _modular_manifest(specification: dict, *, required_entrypoint: str | None = None) -> Manifest:
     blueprint = specification.get("blueprint")
     if not isinstance(blueprint, dict) or blueprint.get("format") not in ("cli", "script"):
         raise failure(ErrorCode.INVALID_INPUT, "El modo modular requiere un diseño CLI o script.")
-    sources, tests, readmes = [], [], []
     user = specification.get("user_requirements", {})
     user_deliverables = user.get("deliverables", []) if isinstance(user, dict) else []
     deliverables = blueprint.get("deliverables", [])
     if not isinstance(deliverables, list) or not isinstance(user_deliverables, list):
         raise failure(ErrorCode.INVALID_INPUT, "El plan modular requiere listas de entregables.")
-    declared = (*deliverables, *user_deliverables)
+    proposed, requested = _modular_paths(deliverables), _modular_paths(user_deliverables)
+    sources, tests, readmes = (fixed or drafted for fixed, drafted in zip(requested, proposed, strict=True))
+    if required_entrypoint:
+        if requested[0] and requested[0] != [required_entrypoint]:
+            raise failure(ErrorCode.INVALID_INPUT, "El punto de entrada solicitado no coincide con las sondas autorizadas.")
+        sources, _, _ = _modular_paths([required_entrypoint])
+    if len(sources) != 1 or len(tests) > 1 or len(readmes) > 1:
+        raise failure(ErrorCode.INVALID_INPUT, "El modo modular admite un módulo principal, una suite y un README.")
+    module = PurePosixPath(sources[0])
+    if len(module.parts) != 1 or not module.stem.isidentifier() or keyword.iskeyword(module.stem):
+        raise failure(ErrorCode.INVALID_INPUT, "El módulo principal debe poder importarse desde la raíz.")
+    readme = readmes[0] if readmes else "README.md"
+    test = tests[0] if tests else f"tests/test_{module.stem}.py"
+    paths = {name.casefold() for name in (readme, test, sources[0])}
+    for name in (readme, test):
+        if any(part.as_posix().casefold() in paths for part in PurePosixPath(name).parents):
+            raise failure(ErrorCode.INVALID_INPUT, "El plan modular tiene archivos que bloquean otras rutas.")
+    return Manifest(entrypoint=sources[0], readme=readme, tests=[test], dependencies=[])
+
+
+def _modular_paths(declared: list) -> tuple[list[str], list[str], list[str]]:
+    sources, tests, readmes = [], [], []
     names = set()
     for item in declared:
         if not isinstance(item, str):
             raise failure(ErrorCode.INVALID_INPUT, "El plan modular requiere entregables de texto.")
-        name = item.strip("` ")
+        label = _PATH_LABEL.match(item.strip())
+        name = label[1] if label else item.strip("` ")
         if name.casefold() == "timba.json":
             continue
         path = PurePosixPath(name)
@@ -171,18 +195,7 @@ def _modular_manifest(specification: dict) -> Manifest:
             tests.append(name)
         else:
             sources.append(name)
-    if len(sources) != 1 or len(tests) > 1 or len(readmes) > 1:
-        raise failure(ErrorCode.INVALID_INPUT, "El modo modular admite un módulo principal, una suite y un README.")
-    module = PurePosixPath(sources[0])
-    if len(module.parts) != 1 or not module.stem.isidentifier() or keyword.iskeyword(module.stem):
-        raise failure(ErrorCode.INVALID_INPUT, "El módulo principal debe poder importarse desde la raíz.")
-    readme = readmes[0] if readmes else "README.md"
-    test = tests[0] if tests else f"tests/test_{module.stem}.py"
-    paths = {name.casefold() for name in (readme, test, sources[0])}
-    for name in (readme, test):
-        if any(part.as_posix().casefold() in paths for part in PurePosixPath(name).parents):
-            raise failure(ErrorCode.INVALID_INPUT, "El plan modular tiene archivos que bloquean otras rutas.")
-    return Manifest(entrypoint=sources[0], readme=readme, tests=[test], dependencies=[])
+    return sources, tests, readmes
 
 
 def _implementation(node: ast.stmt) -> bool:
@@ -215,7 +228,11 @@ def _python_source(path: str, content: str, imports: set[str]) -> ast.Module:
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", SyntaxWarning)
-            tree = ast.parse(content, filename=path)
+            data = content.encode("utf-8")
+            encoding, _ = detect_encoding(BytesIO(data).readline)
+            if encoding not in {"utf-8", "utf-8-sig"}:
+                raise SyntaxError("El archivo se publica en UTF-8 y debe declarar esa codificación.", (path, 1, 1, None))
+            tree = ast.parse(data, filename=path)
             compile(tree, path, "exec", dont_inherit=True)
     except SyntaxError as error:
         raise _InvalidPythonSyntax(path, error) from None

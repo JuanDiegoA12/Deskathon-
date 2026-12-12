@@ -1,15 +1,17 @@
 """Operator-selected local demo composition over Juan's existing runtime."""
 
 from dataclasses import dataclass, replace
+from functools import partial
 from importlib import import_module
 from os import environ
 
-from .contracts import BuildRequest, BuildResponse
-from .m05_criteria import CriterionProbe, CriterionTestRunner
+from .contracts import BuildRequest, BuildResponse, ErrorCode, RuntimeFailure
+from .m05_criteria import CriterionProbe, CriterionTestRunner, ProbeCase
+from .runtime.core import failure
 from .runtime.deployment import create_local_runtime
-from .runtime.local_builder import OllamaBuildRunner
+from .runtime.local_builder import OllamaBuildRunner, _modular_manifest
 from .runtime.models import Ollama
-from .specialized import Blueprint
+from .specialized import Blueprint, BlueprintDraft
 from .web_runtime import RuntimeAvailabilityError, RuntimeBindings
 
 
@@ -38,6 +40,24 @@ class _PlanBoundRunner:
         return self.runner.build(request)
 
 
+def _prepare_modular_design(
+    blueprint: BlueprintDraft, declared: tuple[str, ...], *, probes: tuple[CriterionProbe, ...],
+) -> BlueprintDraft:
+    criteria = {item.id.casefold() for item in blueprint.acceptance_criteria}
+    entrypoints = {case.entrypoint for probe in probes
+                   if probe.format == blueprint.format and (not probe.criterion_id or probe.criterion_id.casefold() in criteria)
+                   for case in probe.cases if isinstance(case, ProbeCase)}
+    if len(entrypoints) > 1:
+        raise failure(ErrorCode.VALIDATION_FAILED, "Las sondas autorizadas requieren más de un punto de entrada.")
+    specification = {"blueprint": blueprint.model_dump(mode="json"),
+                     "user_requirements": {"deliverables": list(declared)}}
+    try:
+        manifest = _modular_manifest(specification, required_entrypoint=next(iter(entrypoints), None))
+    except RuntimeFailure as exc:
+        raise failure(ErrorCode.VALIDATION_FAILED, exc.failure.message) from None
+    return blueprint.model_copy(update={"deliverables": [manifest.entrypoint, *manifest.tests, manifest.readme, "timba.json"]})
+
+
 def create_runtime() -> RuntimeBindings:
     """Use one explicit trusted catalogue and the existing modular local builder."""
     reference = environ.get("TIMBA_FINAL_PROBES_FACTORY", "").strip()
@@ -63,4 +83,5 @@ def create_runtime() -> RuntimeBindings:
         test=verifier, acceptance_catalog=verifier.acceptance_catalog(),
         security_by_format=verifier.security_by_format(), design_coverage=verifier.coverage_issues,
         build_timeout_seconds=runner.max_seconds,
+        prepare_design=partial(_prepare_modular_design, probes=probes),
     )

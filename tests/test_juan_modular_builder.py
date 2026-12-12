@@ -231,6 +231,17 @@ def test_syntax_repair_never_sends_a_rejected_credential_back(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize("declared_encoding", ["no-such-encoding", "latin-1"])
+def test_modular_compiles_the_same_utf8_bytes_published_for_validation(tmp_path, declared_encoding):
+    invalid = f"# coding: {declared_encoding}\n{SOURCE}"
+    transport, packets = transport_for(invalid, SOURCE, TEST)
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), Ollama(request=transport), modular=True)
+    assert runner.build(build_request()).artifact_refs
+    prompts = [json.loads(packet["messages"][-1]["content"]) for packet in packets]
+    assert [prompt["file"] for prompt in prompts] == ["calcular.py", "calcular.py", "tests/test_calcular.py"]
+    assert "syntax_repair" in prompts[1]
+
+
 def test_global_budget_survives_new_runner_and_counts_a_failed_call(tmp_path):
     from timba.contracts import Stage, operation_id_for
     from timba.storage import SQLiteStore

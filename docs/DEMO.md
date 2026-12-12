@@ -35,7 +35,7 @@ El guion crea un directorio privado bajo el hogar, con SQLite, artefactos y un t
 3. El Desarrollador dispone de **3 inferencias en total y 1800 s de plazo de proyecto**, desde la primera reserva hasta el vencimiento. Incluye llamadas fallidas y las reparaciones del Verificador. El contexto es de 8192 tokens, con hasta 2048 de salida para el módulo y 1024 para la suite. Si falla la sintaxis, puede pedir solo el archivo afectado una vez por intento, dentro de los límites. El presupuesto de API queda en USD 0. Guarda las líneas del registro vinculadas a UUID de proyecto e inferencia, sin guardar el token ni copiar las entradas de las sondas.
 4. Revisa la ejecución de Pytest y las sondas en Docker rootless, el resultado de los controles de seguridad y la huella SHA-256 del ZIP. Si se aprueba, descarga desde la interfaz y guarda el archivo y la huella. Consulta su README y ejecuta una entrada sintética de tu elección dentro del sandbox aprobado. Si se rechaza, conserva el diagnóstico y la última etapa alcanzada.
 
-Las pruebas de desarrollo usan dobles de transporte y respuestas controladas. Quedan pendientes el preflight en Fedora, la generación autónoma, la validación aislada del candidato generado y la descarga real de su ZIP.
+Juan ya verificó el preflight en Fedora. La segunda ejecución real confirmó que AG01 terminó y encontró un bloqueo en el esquema de AG02. Las pruebas de desarrollo recorren desde la solicitud hasta la descarga del ZIP con transportes controlados, incluida una reparación. Queda pendiente repetir en Fedora para confirmar la generación autónoma, la validación aislada del candidato generado y la descarga real de su ZIP.
 
 ## Estado y preparación
 

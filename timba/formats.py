@@ -15,7 +15,7 @@ class SoftwareFormat(StrEnum):
 
 
 _FORMAT_LABELS = (
-    (SoftwareFormat.CLI, r"(?:herramienta |aplicaci[oó]n |interfaz )?cli|(?:(?:aplicaci[oó]n(?: local)?|interfaz|herramienta) de )?l[ií]nea de comandos|command[- ]line (?:app|tool|interface)"),
+    (SoftwareFormat.CLI, r"(?:(?:herramienta|aplicaci[oó]n|interfaz)(?: local)? )?cli|(?:(?:aplicaci[oó]n(?: local)?|interfaz|herramienta) de )?l[ií]nea de comandos|command[- ]line (?:app|tool|interface)"),
     (SoftwareFormat.WEB_APP, r"(?:aplicaci[oó]n |app )?web|web (?:application|app)|web_app"),
     (SoftwareFormat.LOCAL_APP, r"(?:aplicaci[oó]n|app) (?:local|de escritorio)|desktop (?:application|app)|local_app"),
     (SoftwareFormat.EXTENSION, r"extensi[oó]n(?: (?:de|del) navegador)?|browser extension"),

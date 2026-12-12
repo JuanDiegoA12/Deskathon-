@@ -25,7 +25,7 @@ _FLAG = r"--[a-zA-Z][a-zA-Z0-9-]*"
 _TEXT_INPUT = re.compile(
     rf"(?<!no )\b(?:recib[ea]|acept[ea]|le[ea]|entrada)\s+"
     rf"(?:(?:por|en|mediante|con)\s+(?P<before>`?{_FLAG}`?)\s+)?"
-    rf"(?:(?:el|un)\s+)?texto\s+(?:de cada\s+)?(?P<format>{_FORMATS})\b"
+    rf"(?:(?:el|un)\s+)?(?:texto|contenido)\s+(?:de cada\s+)?(?P<format>{_FORMATS})\b"
     rf"(?P<after>\s+(?:por|en|mediante|con)\s+`?{_FLAG}`?(?:\s+y\s+`?{_FLAG}`?)*)?", re.IGNORECASE,
 )
 _FILE_INPUT = re.compile(
@@ -34,8 +34,13 @@ _FILE_INPUT = re.compile(
 )
 _FILE_INPUT_DESCRIPTION = re.compile(
     rf"(?P<intro>\b(?:recib[ea]|acept[ea]|le[ea]|proces[ae]|(?:entrada|insumo)\s+(?:es|será))\s+"
-    rf"(?:(?:un|el)\s+)?)archivo\s+{_FORMAT}\b(?:\s+en disco)?"
-    rf"|\b(?:la|una)\s+ruta\s+(?:al|del|de un)\s+archivo\s+{_FORMAT}\b",
+    rf"(?:(?:un|el|los|las|dos|tres|\d+)\s+)?)archivo(?P<plural>s?)\s+(?P<input_format>{_FORMATS})\b(?:\s+en disco)?"
+    rf"|\b(?:la|una)\s+ruta\s+(?:al|del|de un)\s+archivo\s+(?P<path_format>{_FORMATS})\b",
+    re.IGNORECASE,
+)
+_CONTENT_ARGUMENTS = re.compile(
+    rf"\b(?:recib[ea]|acept[ea]|le[ea])\s+(?:el\s+)?contenido\b[^,.!?;]{{0,60}}?"
+    rf"\s+(?:por|en|mediante|con)\s+(`?{_FLAG}`?(?:\s+y\s+`?{_FLAG}`?)*)",
     re.IGNORECASE,
 )
 _DELIVERY = re.compile(r"(?:^|,\s*|\by\s+)(?:incluye|genera|crea|entrega|adjunta al resultado)\s+(.+)", re.IGNORECASE)
@@ -178,13 +183,14 @@ class ExplicitRequirements:
 
     def correct_text_input(self, statement: str) -> str:
         def replace_file(match: re.Match) -> str:
-            fmt = (match[2] or match[3]).casefold()
+            fmt = (match["input_format"] or match["path_format"]).casefold()
             if fmt not in self.text_arguments or fmt in self.input_formats:
                 return match[0]
             flags = self.text_arguments[fmt]
             transport = f" mediante {' y '.join(flags)}" if flags and not any(flag in statement for flag in flags) else ""
             intro = match["intro"] or "la entrada de "
-            result = f"{intro}texto {fmt.upper()}{transport}"
+            noun = "textos" if match["plural"] else "texto"
+            result = f"{intro}{noun} {fmt.upper()}{transport}"
             return result[:1].upper() + result[1:] if match[0][0].isupper() else result
 
         return _FILE_INPUT_DESCRIPTION.sub(replace_file, statement)
@@ -244,7 +250,13 @@ def explicit_requirements(brief: str) -> ExplicitRequirements:
         synthetic |= bool(_SYNTHETIC.search(clause) and not _EXCLUDES_SYNTHETIC.search(clause))
 
     file_formats = _formats_in(clauses, _FILE_INPUT)
-    input_formats = tuple(fmt for fmt in _formats_in(clauses, _INPUT) if fmt not in text_arguments or fmt in file_formats)
+    formats = _formats_in(clauses, _INPUT)
+    if len(formats) == 1 and not text_arguments and not file_formats:
+        flags = tuple(dict.fromkeys(flag for clause in clauses for match in _CONTENT_ARGUMENTS.finditer(clause)
+                                   for flag in re.findall(_FLAG, match[1])))
+        if flags:
+            text_arguments[formats[0]] = flags
+    input_formats = tuple(fmt for fmt in formats if fmt not in text_arguments or fmt in file_formats)
     return ExplicitRequirements(
         deliverables=tuple(requested_files.values()), criteria=tuple(criteria.values()),
         input_formats=(*input_formats, *(f"texto {fmt}" for fmt in text_arguments)),
