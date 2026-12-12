@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import Field, ValidationError
 
-from timba.contracts import Contract, ErrorCode, ModelRequest, ModelResponse, RuntimeFailure
+from timba.contracts import Contract, ErrorCode, JsonData, ModelRequest, ModelResponse, RuntimeFailure
 from timba.runtime.core import Operations, failure, has_known_secret, remaining
 
 log = logging.getLogger(__name__)
@@ -26,6 +26,7 @@ _GROQ_MODELS = frozenset({"llama-3.3-70b-versatile", "llama-3.1-8b-instant"})
 class ModelCall(ModelRequest):
     system: Annotated[str, Field(max_length=32768)] = ""
     response_format: Literal["text", "json"] = "text"
+    json_schema: JsonData | None = None
     max_tokens: Annotated[int, Field(ge=1, le=4096)] = 512
     sensitivity: Literal["sensitive", "public", "approved"] = "sensitive"
     external_allowed: bool = False
@@ -119,6 +120,8 @@ class Provider:
     def generate_until(self, call: ModelCall, deadline: float) -> ModelResult:
         if call.deterministic:
             raise failure(ErrorCode.INVALID_INPUT, "La tarea requiere procesamiento determinista.")
+        if call.json_schema is not None and (self.external or call.response_format != "json"):
+            raise failure(ErrorCode.INVALID_INPUT, "El esquema JSON solo está disponible en generación local JSON.")
         if len(call.prompt) > 64000:
             raise failure(ErrorCode.INVALID_INPUT, "El prompt supera el tamaño permitido.")
         if self.external and (call.sensitivity == "sensitive" or not call.external_allowed):
@@ -197,13 +200,16 @@ class Ollama(Provider):
         self.base_url = base_url.rstrip("/")
         self.context_tokens = context_tokens
 
-    def list_models(self, timeout_seconds=5) -> tuple[str, ...]:
-        data = self.send("GET", "/api/tags", monotonic() + timeout_seconds)
+    def model_tags(self, deadline: float) -> list:
+        data = self.send("GET", "/api/tags", deadline)
         models = data.get("models")
         if not isinstance(models, list):
             raise failure(ErrorCode.INVALID_OUTPUT, "Ollama no devolvió una lista de modelos.")
+        return models
+
+    def list_models(self, timeout_seconds=5) -> tuple[str, ...]:
         return tuple(
-            item["name"] for item in models
+            item["name"] for item in self.model_tags(monotonic() + timeout_seconds)
             if isinstance(item, dict) and isinstance(item.get("name"), str)
         )
 
@@ -223,13 +229,17 @@ class Ollama(Provider):
         if model.startswith("qwen3:"):
             payload["think"] = False
         if call.response_format == "json":
-            payload["format"] = "json"
+            payload["format"] = call.json_schema if call.json_schema is not None else "json"
+        if call.json_schema is not None:
+            payload["options"]["temperature"] = 0
         if not self._slot.acquire(timeout=remaining(deadline)):
             raise failure(ErrorCode.TIMEOUT, "Ollama sigue ocupado.", True)
         try:
             data = self.send("POST", "/api/chat", deadline, payload=payload)
         finally:
             self._slot.release()
+        if call.json_schema is not None and data.get("done_reason") == "length":
+            raise failure(ErrorCode.INVALID_OUTPUT, "Ollama agotó el límite de generación del paquete.")
         if data.get("model", model) != model or data.get("done") is False:
             raise failure(ErrorCode.INVALID_OUTPUT, "Ollama respondió con un modelo o estado inesperado.")
         message = data.get("message")

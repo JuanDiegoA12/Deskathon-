@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -36,3 +36,27 @@ def test_local_rootless_docker(tmp_path: Path):
     result = sandbox.run(workspace, ["python", "-I", "-c", code], 20)
     assert result.exit_code == 0
     assert result.stdout.strip() == "aislado"
+
+
+@pytest.mark.skipif(not os.getenv("TIMBA_TEST_LOCAL_SUM_REF"), reason="requiere un candidato local de suma")
+def test_generated_sum_against_trusted_observations():
+    from timba.runtime.artifacts import ArtifactStore
+
+    store = ArtifactStore(Path(os.environ["TIMBA_M05_ARTIFACT_ROOT"]))
+    workspace = store.resolve(UUID(os.environ["TIMBA_TEST_LOCAL_SUM_PROJECT"]), os.environ["TIMBA_TEST_LOCAL_SUM_REF"])
+    sandbox = DockerSandbox(store.root, image=os.environ["TIMBA_TEST_DOCKER_IMAGE"])
+    # This code comes from the test operator, separately from the candidate and its own tests.
+    probe = """
+import math
+import sys
+sys.path.insert(0, "/workspace")
+from suma import sumar
+assert sumar(14, 27) == 41
+assert sumar(-8, 3) == -5
+assert sumar(0, 0) == 0
+assert sumar(-7, -6) == -13
+assert math.isclose(sumar(1.125, 0.25), 1.375)
+print("5 observaciones aprobadas")
+"""
+    result = sandbox.run(workspace, ["python", "-I", "-c", probe], 25)
+    assert (result.exit_code, result.stdout.strip(), result.stderr) == (0, "5 observaciones aprobadas", "")

@@ -1,5 +1,76 @@
 # Avance de Juan · 11 de diciembre de 2026
 
+## Fase 4C · Evaluación de un modelo local de programación
+
+**Aprobación integral de la prueba de suma.** `qwen2.5-coder:3b` produjo un candidato que pasó la validación técnica y los cinco casos independientes en Docker rootless desde la generación inicial. Se reutilizaron la especificación exacta de la fase 4B y la misma imagen Docker. Los dos modelos se ejecutaron con contexto de 4096 y límite de 1024 tokens de salida. Las ejecuciones fueron en momentos distintos. Este resultado cubre un paquete sintético y queda pendiente medir la capacidad de reparación de Coder.
+
+| Modelo y operación | Tiempo real | Tokens de entrada / salida | Pytest del candidato | Casos independientes | Resultado |
+| --- | ---: | ---: | --- | --- | --- |
+| `qwen3:1.7b`, generación 4B | 45,07 s | 234 / 287 | 0 de 4 | 5 de 5 | Rechazado por `NameError` en los tests generados |
+| `qwen3:1.7b`, reparación 1 | 59,63 s | 561 / 287 | 0 de 4 | No ejecutados | Rechazado. Las cuatro huellas coincidían con las del candidato inicial |
+| `qwen3:1.7b`, reparación 2 | 58,42 s | Sin registro | No ejecutado | No ejecutados | Paquete rechazado antes de publicar |
+| `qwen2.5-coder:3b`, generación 4C | 108,44 s | 248 / 293 | 1 de 1, con cuatro aserciones | 5 de 5 | Aprobado sin reparaciones |
+
+- **Recursos.** Antes de descargar había unos 5,3 GiB de RAM disponible y 196 GiB libres en disco. Se descargó solo el modelo Coder 3.09B en Q4_K_M de 1,9 GB y se conservó `qwen3:1.7b`. El pico comunicado por `/api/ps` fue 2 168 360 795 bytes para Coder y 1 886 629 395 bytes para Qwen3, 0 bytes de VRAM en ambos. La medida corresponde al tamaño del modelo cargado que reporta Ollama. [Ficha oficial](https://ollama.com/library/qwen2.5-coder:3b)
+- **Ejecución.** Una solicitud real a Ollama en loopback con `FREE_ONLY=true` y `MAX_COST_USD=0`. Costo de API USD 0. `Validator` ejecutó pytest en 2,17 s. El test generado importó `sumar` y cubrió positivos, negativos, cero y decimales. La sonda del operador comprobó cinco entradas diferentes y verificó 1 CPU, 512 MiB, 64 procesos, UID 65534, seccomp, solo loopback y raíz y workspace en solo lectura. La sonda versionada pasó al repetirla sobre el mismo artefacto.
+- **Diagnóstico de reparación.** El resumen de pytest de `Validator` informa el fallo de las pruebas. Por sí solo carece del archivo, del tipo de error y de la causa. El contrato transmite `repair.checks` al modelo. En 4B se aprovechó ese campo para indicar `test_suma.py`, `NameError` y la omisión del import de `sumar`. La primera reparación devolvió los mismos bytes. Ahora el adaptador registra la operación, el modelo y la referencia previa cuando el paquete completo es idéntico, devuelve `INVALID_OUTPUT` y evita publicar el duplicado. La regresión reproduce ese resultado. Coder no necesitó reparaciones ni generó errores.
+- **Procedencia.** El proyecto es `5dc3c05f-76d3-436f-9c11-15fb9b9a9216` y el candidato es `2e885d0e-de5e-4926-8b6b-2aceb52274c7`. En `~/.local/share/timba/artifacts/` se conserva `.fase4c-5dc3c05f-76d3-436f-9c11-15fb9b9a9216.json` con la petición, la respuesta, las métricas y las observaciones. El workspace recuperado por `ArtifactStore` contiene `suma.py`, `test_suma.py`, `README.md` y el manifiesto `timba.json` que el adaptador creó a partir del JSON del modelo. El comprobante privado `.ollama-2e885d0e-de5e-4926-8b6b-2aceb52274c7.json`, en la carpeta del proyecto, identifica el modelo y guarda las huellas SHA-256 de los archivos.
+- **Configuración.** Selecciona Coder con `OLLAMA_MODEL=qwen2.5-coder:3b` y usa el mismo comando de operación local de la fase 4B. El adaptador verifica su huella completa `f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225` antes de inferir y evita reutilizar una operación publicada por el otro modelo. El respaldo mantiene selección explícita y OpenCode sigue como motor principal.
+- **Regresión.** 320 pruebas Python aprobadas, tres opt-in omitidas por defecto, una advertencia de deprecación de Starlette y dos pruebas JavaScript aprobadas. La sonda opt-in del candidato se ejecutó por separado y pasó.
+
+## Fase 4B · Motor local de desarrollo con Ollama
+
+### Viabilidad y resultado real
+
+El adaptador produjo un módulo Python pequeño con `qwen3:1.7b` a través de Ollama 0.40.21 en loopback. La función generada pasó cinco observaciones independientes dentro de Docker. El modelo no consiguió dejar un candidato con su suite propia aprobada en la generación inicial y las dos reparaciones autorizadas. El respaldo queda disponible para selección explícita y pruebas guiadas. Esta evidencia no acredita su uso como respaldo autónomo de la fábrica.
+
+| Operación | Resultado | Tiempo de construcción | Tokens de entrada / salida |
+| --- | --- | ---: | ---: |
+| Generación inicial | Cuatro archivos recuperados. Pytest ejecutó cuatro casos y los cuatro fallaron por `NameError` porque `test_suma.py` omitió importar `sumar`. | 45,07 s | 234 / 287 |
+| Reparación 1 | Recuperó los mismos cuatro archivos con las mismas huellas SHA-256. Pytest volvió a registrar cuatro fallos. | 59,63 s | 561 / 287 |
+| Reparación 2 | La salida fue rechazada por la validación del paquete antes de escribir un candidato. | 58,42 s | Sin registro |
+| Sonda del operador | Cinco casos aprobados sobre `suma.py` del candidato inicial, en Docker rootless. Comprobó enteros, negativos, cero y decimales. | — | — |
+
+`/api/ps` reportó hasta 1 886 629 395 bytes del modelo, con 0 bytes en VRAM. Esa es la memoria reportada para el modelo, no el RSS total del servicio. Docker aplicó 1 CPU, 512 MiB, 64 procesos, UID 65534, seccomp, solo loopback y montaje de solo lectura durante la sonda. El presupuesto de API fue USD 0. Las llamadas de inferencia se dirigieron solo a Ollama local. No se descargaron modelos ni se inició la demo ATS.
+
+- Proyecto de prueba `9f627138-4423-49eb-817e-759cbcc1465d`. Candidato inicial `d74f64ba-2c36-495b-a000-e7179eede435`. Primera reparación `6b450bdf-63f5-46d1-ac52-6614303027b0`.
+- En `~/.local/share/timba/artifacts/` quedan los dos candidatos, los registros `.ollama-<operación>.json` dentro de su carpeta de proyecto y cuatro archivos de evidencia `.fase4b-9f627138-4423-49eb-817e-759cbcc1465d*.json`. Cada candidato contiene `suma.py`, `test_suma.py`, `README.md` y `timba.json`.
+
+### Implementación y selección explícita
+
+- [`OllamaBuildRunner`](timba/runtime/local_builder.py) conserva `BuildRunner.build(BuildRequest) → BuildResponse`. Reutiliza el transporte Ollama, el manifiesto Python, `ArtifactStore` y la validación en Docker. La selección explícita se hace con la CLI del módulo o inyectando `OllamaBuildRunner.from_env(store)`. El runtime M05 mantiene OpenCode como motor principal.
+- Valida el digest local aprobado `8f68893c685c3ddff2aa3fffce2aa60a30bb2da65ca488b61fff134a4d1730e7` antes de inferir. El paquete JSON se valida con Pydantic, límites de ruta y tamaño, comprobación de credenciales reconocibles y referencias de manifiesto. El límite es de ocho archivos generados más `timba.json`, 16 KiB por archivo, 32 KiB por paquete, 6 KB de contexto serializado, 1024 tokens de salida y hasta 300 s por construcción. Múltiples archivos se publican juntos, con hashes, modelo, métricas y registro de procedencia fuera del workspace que lee Docker. [API de Ollama y salida estructurada](https://docs.ollama.com/api/chat)
+- La composición M05 reserva el runtime y los permisos por UUID y usa un adaptador específico de OpenCode. Para habilitar el motor local en el orquestador, el núcleo puede inyectar el `BuildRunner` local mediante `RuntimeBindings` con `runners_are_local=True`, un `runtime_id` propio, verificación de cobertura y el validador independiente vigente. Un fallback automático requeriría acordar una política persistida para fallos de disponibilidad o cuota, permitir como máximo un cambio a local por operación sin candidato y conservar la autorización, cancelación y el límite de reparaciones. Quedó deshabilitado en esta fase.
+
+### Operación local
+
+Prepara un `BuildRequest` JSON con `project_id` y `operation_id` UUID, `specification` y, para una reparación, la referencia en `previous_artifacts`. Usa un directorio privado existente.
+
+```bash
+export FREE_ONLY=true MAX_COST_USD=0
+export OLLAMA_BASE_URL=http://127.0.0.1:11434 OLLAMA_MODEL=qwen3:1.7b
+export TIMBA_M05_ARTIFACT_ROOT="$HOME/.local/share/timba/artifacts"
+.venv/bin/python -m timba.runtime.local_builder solicitud-build.json
+```
+
+El comando devuelve referencias y procedencia. Recupéralas con `ArtifactStore.resolve(project_id, ref)`. Ejecuta las pruebas del candidato mediante `Validator(store, DockerSandbox(...)).test(TestRequest(...))`. Para repetir las cinco observaciones independientes del candidato ya generado, usa la imagen aprobada. El comando siguiente no hace inferencia.
+
+```bash
+TIMBA_DOCKER_CONTEXT=rootless \
+TIMBA_TEST_DOCKER_IMAGE=sha256:7850b38084b48cb12c0b2cadba251662462e93d1f36ea8024319a7841fba7390 \
+TIMBA_TEST_LOCAL_SUM_PROJECT=9f627138-4423-49eb-817e-759cbcc1465d \
+TIMBA_TEST_LOCAL_SUM_REF=d74f64ba-2c36-495b-a000-e7179eede435 \
+.venv/bin/python -m pytest -q tests/test_juan_runtime_integration.py -k trusted_observations
+```
+
+### Archivos y regresión
+
+- Nuevo [adaptador local](timba/runtime/local_builder.py) y [pruebas del adaptador](tests/test_juan_local_builder.py). Se amplió [el transporte Ollama](timba/runtime/models.py) para aceptar un esquema JSON local y [la prueba opt-in](tests/test_juan_runtime_integration.py) para verificar la suma de forma independiente. Se actualizaron `PROGRESS.md` y este informe.
+- **318 pruebas Python aprobadas, 0 fallidas y 3 opt-in omitidas** en la suite general. La prueba opt-in de las cinco observaciones pasó por separado con el candidato de Ollama en Docker. Pasaron las dos pruebas JavaScript. Se conserva la advertencia de deprecación de Starlette TestClient.
+- Trabajo iniciado en `c0c3cac` de `feature/juan-core`. Se aplicó `timba-runtime-integration` y Superpowers para TDD, diagnóstico y verificación.
+
+---
+
 ## Fase 4 · Prueba real del motor aislado
 
 ### Resultado

@@ -1,5 +1,17 @@
 # Progreso
 
+## Fase 4C · Coder local en la prueba de suma
+
+- **Resultado real.** `qwen2.5-coder:3b` aprobó el paquete sintético de suma en la generación inicial. Pytest aprobó una prueba con cuatro aserciones y la sonda independiente aprobó cinco casos en Docker rootless. La construcción tardó 108,44 s y consumió 248 tokens de entrada y 293 de salida. Costo de API USD 0.
+- **Implementado.** El adaptador admite la selección explícita de Coder con huella aprobada y rechaza reparaciones idénticas al candidato previo con registro de operación y referencia. OpenCode sigue como principal. El resultado de Coder se limita a la suma. Su capacidad de reparación queda sin medir.
+- **Verificación.** 320 pruebas Python aprobadas, tres opt-in omitidas por defecto y dos pruebas JavaScript aprobadas. La sonda opt-in del candidato pasó por separado. [Comparación, procedencia y configuración](JUAN_PROGRESS.md#fase-4c--evaluación-de-un-modelo-local-de-programación).
+
+## Fase 4B · Respaldo local con Ollama
+
+- **Implementado.** `OllamaBuildRunner` crea candidatos Python con JSON estructurado, conserva el contrato de construcción y registra modelo, consumo y huellas. La elección del respaldo es explícita y OpenCode sigue como principal en M05.
+- **Resultado real.** `qwen3:1.7b` produjo cuatro archivos. La función pasó cinco casos independientes en Docker rootless. Los cuatro tests generados fallaron por un import omitido. La primera reparación devolvió archivos idénticos y la segunda produjo un paquete rechazado. Ningún candidato obtuvo aprobación integral.
+- **Pruebas y pendiente.** 318 pruebas Python aprobadas, tres opt-in omitidas por defecto y dos JavaScript aprobadas. La sonda opt-in pasó por separado. La activación en el orquestador y el fallback automático requieren coordinación. [Evidencia y configuración](JUAN_PROGRESS.md#fase-4b--motor-local-de-desarrollo-con-ollama).
+
 ## Fase 4 · Prueba real de OpenCode aislado
 
 - **Resultado.** OpenCode alcanzó Big Pickle tras la verificación de tarifa cero y recibió HTTP 429. La ejecución de la suma sintética terminó sin archivos ni pruebas del candidato.
