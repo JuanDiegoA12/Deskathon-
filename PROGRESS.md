@@ -1,5 +1,11 @@
 # Progreso
 
+## Fase 6D · Recuperación del límite de salida de Ollama
+
+- En Fedora, AG01, AG02 y AG03 terminaron. AG04 falló porque Ollama devolvió el motivo de finalización `length`. La captura no permite saber cuál de los archivos se truncó. Las pruebas con transportes controlados reproducen ambos casos.
+- AG04 puede recuperar una vez el archivo afectado, dentro de las tres inferencias y el plazo de 1800 s del proyecto. Conserva los límites iniciales de 2048 tokens para el módulo y 1024 para las pruebas. Cuando queda contexto, el reintento admite hasta 3072 y 2048 respectivamente. Se descarta la salida incompleta, y la base privada conserva solo sus métricas para reanudación.
+- El diagnóstico identifica el archivo y el límite agotado. Pasaron 499 pruebas Python y dos de Node. Quedaron tres integraciones optativas sin ejecutar. La prueba HTTP recorre el truncamiento hasta el ZIP sellado con dobles. Queda pendiente repetir la generación y comprobar el ZIP en Fedora. [Guion de la demo](docs/DEMO.md#arranque-en-fedora).
+
 ## Fase 6C · Revisión integral de la demostración
 
 - AG01 conserva las entradas de texto incluso si el modelo las describe como archivos en disco. AG02 limita los temas al catálogo autorizado. AG03 solo puede citar las referencias presentadas y los sistemas habilitados, interpreta correctamente «aplicación local CLI» y rechaza un catálogo que carece de un criterio pedido explícitamente.

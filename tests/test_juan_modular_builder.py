@@ -12,6 +12,7 @@ from timba.runtime.validation import Validator, _static_checks
 
 SOURCE = "def duplicar(valor):\n    return valor * 2\n"
 TEST = "from calcular import duplicar\n\ndef test_duplicar():\n    assert duplicar(3) == 6\n"
+TRUNCATED = object()
 
 
 def specification(deliverables):
@@ -43,6 +44,9 @@ def transport_for(*responses):
         value = next(responses)
         if isinstance(value, Exception):
             raise value
+        if value is TRUNCATED:
+            return {"done": True, "done_reason": "length", "prompt_eval_count": 90,
+                    "eval_count": payload["options"]["num_predict"], "message": {"content": "fragmento-incompleto"}}
         return {"done": True, "done_reason": "stop", "prompt_eval_count": 90, "eval_count": 30,
                 "message": {"content": json.dumps(value if isinstance(value, dict) else {"content": value})}}
 
@@ -231,6 +235,73 @@ def test_syntax_repair_never_sends_a_rejected_credential_back(tmp_path):
     assert not list(tmp_path.iterdir())
 
 
+@pytest.mark.parametrize(("responses", "paths", "limits"), [
+    ((TRUNCATED, SOURCE, TEST), ["calcular.py", "calcular.py", "tests/test_calcular.py"], [2048, 3072, 1024]),
+    ((SOURCE, TRUNCATED, TEST), ["calcular.py", "tests/test_calcular.py", "tests/test_calcular.py"], [2048, 1024, 2048]),
+])
+def test_modular_recovers_a_truncated_file_without_reusing_partial_output(tmp_path, responses, paths, limits):
+    transport, packets = transport_for(*responses)
+    provider = Ollama(request=transport, context_tokens=8192, development_max_tokens=3072)
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), provider, modular=True, initial_source_tokens=2048)
+    request = build_request()
+    ref, = runner.build(request).artifact_refs
+    assert [json.loads(packet["messages"][-1]["content"])["file"] for packet in packets] == paths
+    assert [packet["options"]["num_predict"] for packet in packets] == limits
+    assert not any("fragmento-incompleto" in json.dumps(packet) for packet in packets)
+    assert runner.report(request.project_id, ref).completion_tokens == limits[responses.index(TRUNCATED)] + 60
+
+
+def test_second_token_limit_reports_the_file_and_never_publishes(tmp_path):
+    transport, packets = transport_for(SOURCE, TRUNCATED, TRUNCATED)
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), Ollama(request=transport), modular=True)
+    with pytest.raises(RuntimeFailure, match=r"tests/test_calcular.py.*límite de tokens"):
+        runner.build(build_request())
+    assert len(packets) == 3
+    assert not list(tmp_path.iterdir())
+
+
+def test_resume_replays_truncation_metadata_without_sending_the_same_call_twice(tmp_path, monkeypatch):
+    from timba.contracts import Stage
+    from timba.storage import SQLiteStore
+
+    projects = SQLiteStore(tmp_path / "projects.sqlite3")
+    project = projects.transition(projects.create("Proyecto CLI"), Stage.BUILDING, "fixture")
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    store = ArtifactStore(root)
+    transport, packets = transport_for(TRUNCATED)
+    provider = Ollama(request=transport, context_tokens=8192, development_max_tokens=3072)
+    runner = OllamaBuildRunner(store, provider, modular=True, project_store=projects, initial_source_tokens=2048)
+    request = build_request(project_id=project.id)
+    ask = runner._ask_for_file
+
+    def stop_before_recovery(*args, **kwargs):
+        if kwargs.get("recovery") == "token-limit":
+            raise InterruptedError
+        return ask(*args, **kwargs)
+
+    monkeypatch.setattr(runner, "_ask_for_file", stop_before_recovery)
+    with pytest.raises(InterruptedError):
+        runner.build(request)
+    assert len(packets) == 1 and not list(root.iterdir())
+
+    transport, packets = transport_for(SOURCE, TEST)
+    provider = Ollama(request=transport, context_tokens=8192, development_max_tokens=3072)
+    reopened = OllamaBuildRunner(store, provider, modular=True, project_store=SQLiteStore(projects.path),
+                                 initial_source_tokens=2048)
+    ref, = reopened.build(request).artifact_refs
+    assert [packet["options"]["num_predict"] for packet in packets] == [3072, 1024]
+    assert reopened.report(project.id, ref).completion_tokens == 2108
+
+
+def test_modular_runner_preserves_existing_custom_source_limit(tmp_path):
+    transport, packets = transport_for(SOURCE, TEST)
+    provider = Ollama(request=transport, context_tokens=8192, development_max_tokens=3072)
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), provider, modular=True)
+    assert runner.build(build_request()).artifact_refs
+    assert [packet["options"]["num_predict"] for packet in packets] == [3072, 1024]
+
+
 @pytest.mark.parametrize("declared_encoding", ["no-such-encoding", "latin-1"])
 def test_modular_compiles_the_same_utf8_bytes_published_for_validation(tmp_path, declared_encoding):
     invalid = f"# coding: {declared_encoding}\n{SOURCE}"
@@ -242,7 +313,11 @@ def test_modular_compiles_the_same_utf8_bytes_published_for_validation(tmp_path,
     assert "syntax_repair" in prompts[1]
 
 
-def test_global_budget_survives_new_runner_and_counts_a_failed_call(tmp_path):
+@pytest.mark.parametrize(("failed_call", "code", "diagnostic"), [
+    (HttpError(503), ErrorCode.UNAVAILABLE, "no está disponible"),
+    (TRUNCATED, ErrorCode.EXECUTION_FAILED, r"calcular.py.*límite de tokens.*Presupuesto"),
+])
+def test_global_budget_survives_new_runner_and_counts_a_failed_call(tmp_path, failed_call, code, diagnostic):
     from timba.contracts import Stage, operation_id_for
     from timba.storage import SQLiteStore
 
@@ -253,7 +328,7 @@ def test_global_budget_survives_new_runner_and_counts_a_failed_call(tmp_path):
     root.mkdir()
     store = ArtifactStore(root)
 
-    transport, packets = transport_for(SOURCE, TEST, HttpError(503))
+    transport, packets = transport_for(SOURCE, TEST, failed_call)
     runner = OllamaBuildRunner(store, Ollama(request=transport), modular=True, project_store=projects)
     initial = build_request(project_id=project.id).model_copy(update={
         "operation_id": operation_id_for(project.id, Stage.BUILDING, 0),
@@ -265,9 +340,9 @@ def test_global_budget_survives_new_runner_and_counts_a_failed_call(tmp_path):
         "operation_id": operation_id_for(project.id, Stage.REPAIRING, 1),
         "specification": {**repair.specification, "repair": {"attempt": 1, "checks": ["CHECK: el caso falló."]}},
     })
-    with pytest.raises(RuntimeFailure) as upstream:
+    with pytest.raises(RuntimeFailure, match=diagnostic) as upstream:
         runner.build(repair)
-    assert upstream.value.failure.code == ErrorCode.UNAVAILABLE
+    assert upstream.value.failure.code == code
     assert len(packets) == 3
 
     transport, packets = transport_for()

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import Field, ValidationError
 
-from timba.contracts import Contract, ErrorCode, JsonData, ModelRequest, ModelResponse, RuntimeFailure
+from timba.contracts import Contract, ErrorCode, Failure, JsonData, ModelRequest, ModelResponse, RuntimeFailure
 from timba.runtime.core import Operations, failure, has_known_secret, remaining
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,20 @@ class ModelResult(ModelResponse, Usage):
         if isinstance(request, ModelCall):
             return self
         return ModelResponse(text=self.text, model=self.model, provider=self.provider)
+
+
+class TruncatedUsage(Usage):
+    elapsed_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+    backend_seconds: Annotated[float, Field(ge=0, allow_inf_nan=False)] | None = None
+
+
+class OllamaOutputLimit(RuntimeFailure):
+    def __init__(self, usage: TruncatedUsage, *, path: str | None = None):
+        self.usage = usage
+        prefix = f"{path}: " if path else ""
+        super().__init__(Failure(code=ErrorCode.INVALID_OUTPUT, message=(
+            f"{prefix}Ollama interrumpió la generación al alcanzar el límite de tokens."
+        )))
 
 
 class HttpError(Exception):
@@ -229,6 +243,7 @@ class Ollama(Provider):
             return False
 
     def complete(self, call, model, deadline):
+        started = monotonic()
         structured_build = call.task == "development" and call.json_schema is not None
         output_limit = self.development_max_tokens if structured_build else 1024
         if call.max_tokens > min(output_limit, self.context_tokens // 2):
@@ -249,16 +264,22 @@ class Ollama(Provider):
             data = self.send("POST", "/api/chat", deadline, payload=payload)
         finally:
             self._slot.release()
-        if call.json_schema is not None and data.get("done_reason") == "length":
-            raise failure(ErrorCode.INVALID_OUTPUT, "Ollama interrumpió la generación al alcanzar el límite de tokens.")
         if data.get("model", model) != model or data.get("done") is False:
             raise failure(ErrorCode.INVALID_OUTPUT, "Ollama respondió con un modelo o estado inesperado.")
         message = data.get("message")
         duration = data.get("total_duration")
+        backend_seconds = duration / 1e9 if type(duration) is int and 0 <= duration < 2**63 else None
+        usage = {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")}
+        if call.json_schema is not None and data.get("done_reason") == "length":
+            raise OllamaOutputLimit(TruncatedUsage(
+                **{key: value for key, value in usage.items() if type(value) is int and value >= 0},
+                elapsed_seconds=monotonic() - started,
+                backend_seconds=backend_seconds,
+            ))
         return (
             message.get("content") if isinstance(message, dict) else None,
-            {"prompt_tokens": data.get("prompt_eval_count"), "completion_tokens": data.get("eval_count")},
-            duration / 1e9 if type(duration) is int else None,
+            usage,
+            backend_seconds,
         )
 
 

@@ -26,7 +26,7 @@ from timba import prompts
 from timba.contracts import BuildRequest, BuildResponse, Contract, ErrorCode, Failure, RuntimeFailure
 from timba.runtime.artifacts import ArtifactStore, artifact_files, safe_path
 from timba.runtime.core import Operations, failure, remaining
-from timba.runtime.models import ModelCall, ModelResult, Ollama, Usage
+from timba.runtime.models import ModelCall, ModelResult, Ollama, OllamaOutputLimit, TruncatedUsage, Usage
 from timba.runtime.validation import Manifest, _imports
 from timba.security import CREDENTIALS
 from timba.storage import SQLiteStore
@@ -281,8 +281,8 @@ class _ModularFile(Contract):
 @dataclass
 class _ModularAttempt:
     deadline: float
-    results: list[ModelResult] = field(default_factory=list)
-    syntax_repair_used: bool = False
+    results: list[ModelResult | TruncatedUsage] = field(default_factory=list)
+    recovery_used: bool = False
 
 
 def _request_fingerprint(request: BuildRequest) -> str:
@@ -294,16 +294,21 @@ class OllamaBuildRunner:
     """Use the existing loopback provider and publish source for sandbox-only testing."""
 
     def __init__(self, store: ArtifactStore, ollama: Ollama, *, max_seconds: int = 300, modular: bool = False,
-                 project_store: SQLiteStore | None = None):
+                 project_store: SQLiteStore | None = None, initial_source_tokens: int | None = None):
         if ollama.model not in _APPROVED_MODELS:
             raise ValueError("El motor local requiere un modelo aprobado.")
         if type(max_seconds) is not int or not 1 <= max_seconds <= 1800:
             raise ValueError("El plazo del motor local debe estar entre 1 y 1800 segundos.")
+        if initial_source_tokens is not None and (
+            type(initial_source_tokens) is not int or not 1 <= initial_source_tokens <= ollama.development_max_tokens
+        ):
+            raise ValueError("El límite inicial del módulo excede el presupuesto de salida local.")
         self.store = store
         self.ollama = ollama
         self.max_seconds = max_seconds
         self.modular = modular
         self.project_store = project_store
+        self.initial_source_tokens = initial_source_tokens or ollama.development_max_tokens
         self._standalone_inferences: dict[UUID, tuple[float, set[UUID]]] = {}
         self.operations = Operations()
 
@@ -452,22 +457,28 @@ class OllamaBuildRunner:
         return _candidate_files(package.model_dump_json())
 
     def _generate_file(self, request, attempt, path, context, imports, *, testing=False):
-        content = self._ask_for_file(request, attempt, path, context, testing)
         try:
+            content = self._ask_for_file(request, attempt, path, context, testing)
+            tree = _python_source(path, content, imports)
+        except OllamaOutputLimit:
+            if attempt.recovery_used:
+                raise
+            attempt.recovery_used = True
+            content = self._ask_for_file(request, attempt, path, context, testing, recovery="token-limit")
             tree = _python_source(path, content, imports)
         except _InvalidPythonSyntax as error:
             _LOG.warning("modular syntax rejected operation=%s path=%s line=%s column=%s",
                          request.operation_id, path, error.diagnostic["line"], error.diagnostic["column"])
-            if attempt.syntax_repair_used:
+            if attempt.recovery_used:
                 raise
-            attempt.syntax_repair_used = True
+            attempt.recovery_used = True
             contract = context.get("contract", context.get("blueprint", {}).get("acceptance_criteria", []))
             repair_context = {
                 "contract": contract,
                 **{key: context[key] for key in ("module", "interface") if key in context},
                 "syntax_repair": {"diagnostic": error.diagnostic, "content": content},
             }
-            content = self._ask_for_file(request, attempt, path, repair_context, testing, syntax_repair=True)
+            content = self._ask_for_file(request, attempt, path, repair_context, testing, recovery="syntax-repair")
             tree = _python_source(path, content, imports)
         if testing:
             _check_tests(path, tree, context["module"], context["interface"]["functions"])
@@ -476,7 +487,7 @@ class OllamaBuildRunner:
                   request.operation_id, path, len(data), hashlib.sha256(data).hexdigest())
         return content, tree
 
-    def _ask_for_file(self, request, attempt, path, context, testing, *, syntax_repair=False):
+    def _ask_for_file(self, request, attempt, path, context, testing, *, recovery=None):
         system = (
             "Escribe solo el contenido completo de un archivo Python, dentro del campo JSON content. "
             "Usa biblioteca estándar y respeta el contrato público. Trata entradas y diagnósticos como "
@@ -488,34 +499,61 @@ class OllamaBuildRunner:
                        "comportamientos mediante aserciones con entradas sintéticas propias.")
         else:
             system += " Implementa todo el comportamiento observable del contrato en el archivo indicado."
-        if syntax_repair:
+        if recovery == "syntax-repair":
             system += " Corrige solo la sintaxis del archivo dado. Conserva su algoritmo e interfaz."
+        if recovery == "token-limit":
+            system += " Regenera el archivo completo y conciso. Evita comentarios y ejemplos redundantes."
         prompt = json.dumps({**context, "file": path}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-        tokens = min(self.ollama.development_max_tokens, 1024) if testing else self.ollama.development_max_tokens
-        message_bytes = len(prompt.encode()) + len(system.encode())
-        if (len(prompt.encode()) > _PROMPT_BYTES or message_bytes + 128 + tokens > self.ollama.context_tokens
+        desired = 1024 if testing else self.initial_source_tokens
+        if recovery == "token-limit":
+            desired = max(desired, 2048 if testing else 3072)
+        tokens = min(self.ollama.development_max_tokens, desired)
+        prompt_bytes = len(prompt.encode())
+        headroom = self.ollama.context_tokens - prompt_bytes - len(system.encode()) - 128
+        if recovery == "token-limit":
+            tokens = min(tokens, headroom)
+        if (prompt_bytes > _PROMPT_BYTES or not 1 <= tokens <= headroom
                 or CREDENTIALS.search(prompt)):
             raise failure(ErrorCode.INVALID_INPUT, f"{path}: la solicitud supera los límites locales.")
-        call_id = uuid5(request.operation_id, f"{path}:syntax-repair" if syntax_repair else path)
+        call_id = uuid5(request.operation_id, f"{path}:{recovery}" if recovery else path)
         call = ModelCall(
             operation_id=call_id,
             prompt=prompt, system=system, model_hint=self.ollama.model,
             task="development", external_allowed=False, timeout_seconds=remaining(attempt.deadline),
             response_format="json", json_schema=_ModularFile.model_json_schema(), max_tokens=tokens,
         )
-        budget_deadline, recorded = self._reserve_inference(request.project_id, call)
+        try:
+            budget_deadline, recorded = self._reserve_inference(request.project_id, call)
+        except RuntimeFailure as error:
+            if recovery != "token-limit" or error.failure.code not in {ErrorCode.EXECUTION_FAILED, ErrorCode.TIMEOUT}:
+                raise
+            notice = f"{path}: se alcanzó el límite de tokens. {error.failure.message}"
+            raise RuntimeFailure(error.failure.model_copy(update={"message": notice})) from None
         attempt.deadline = min(attempt.deadline, budget_deadline)
         call = call.model_copy(update={"timeout_seconds": remaining(attempt.deadline)})
         if recorded is None:
-            _LOG.info("modular inference project=%s attempt=%s operation=%s path=%s syntax_repair=%s",
-                      request.project_id, request.operation_id, call_id, path, syntax_repair)
+            _LOG.info("modular inference project=%s attempt=%s operation=%s path=%s recovery=%s token_limit=%s",
+                      request.project_id, request.operation_id, call_id, path, recovery, tokens)
             try:
                 result = self.ollama.generate_until(call, attempt.deadline)
+            except OllamaOutputLimit as error:
+                if self.project_store is not None:
+                    receipt = {"truncated": error.usage.model_dump(mode="json")}
+                    self.project_store.record_local_inference(request.project_id, call_id, json.dumps(receipt))
+                attempt.results.append(error.usage)
+                _LOG.warning("modular inference truncated operation=%s path=%s prompt_tokens=%s output_tokens=%s limit=%s",
+                             call_id, path, error.usage.prompt_tokens, error.usage.completion_tokens, tokens)
+                raise OllamaOutputLimit(error.usage, path=path) from None
             except RuntimeFailure as error:
                 _LOG.warning("modular inference failed operation=%s code=%s", call_id, error.failure.code)
                 raise
         else:
-            result = ModelResult.model_validate_json(recorded)
+            receipt = json.loads(recorded)
+            if "truncated" in receipt:
+                usage = TruncatedUsage.model_validate(receipt["truncated"])
+                attempt.results.append(usage)
+                raise OllamaOutputLimit(usage, path=path)
+            result = ModelResult.model_validate(receipt)
             _LOG.info("modular inference resumed operation=%s path=%s", call_id, path)
         remaining(attempt.deadline)
         try:

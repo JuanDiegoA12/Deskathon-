@@ -119,8 +119,8 @@ def test_modular_design_resolves_catalogue_entrypoint_and_preserves_user_choice(
         final_demo._prepare_modular_design(design, ("contador.py",), probes=(probe,))
 
 
-@pytest.mark.parametrize("repair", [False, True])
-def test_csv_demo_pipeline_replays_first_failure_and_seals_the_served_zip(tmp_path, monkeypatch, repair):
+@pytest.mark.parametrize(("repair", "truncate"), [(False, False), (True, False), (False, True)])
+def test_csv_demo_pipeline_replays_first_failure_and_seals_the_served_zip(tmp_path, monkeypatch, repair, truncate):
     document = json.loads(Path(__file__).with_name("fixtures").joinpath("analysis_phase6a.json").read_text())
     draft = {key: value for key, value in document["analyst"]["outputs"].items() if key != "required_format"}
     model = Model(
@@ -164,6 +164,12 @@ def test_csv_demo_pipeline_replays_first_failure_and_seals_the_served_zip(tmp_pa
                 "f72c60cabf6237b07f6e632b2c48d533cef25eda2efbd34bed21c5e9c01e6225"}]}
         request = json.loads(payload["messages"][-1]["content"])
         payloads.append(request)
+        if truncate and len(payloads) == 1:
+            assert payload["options"]["num_predict"] == 2048
+            return {"model": "qwen2.5-coder:3b", "done": True, "done_reason": "length",
+                    "eval_count": 2048, "message": {"content": "fragmento-incompleto"}}
+        if truncate and len(payloads) == 2:
+            assert payload["options"]["num_predict"] == 3072
         # Inert source and a controlled sandbox response verify the pipeline, not application behavior.
         source = {"app.py": "def identity(value):\n    return value\n",
                   "tests/test_app.py": "from app import identity\n\ndef test_identity():\n    assert identity(1) == 1\n"}
@@ -185,7 +191,8 @@ def test_csv_demo_pipeline_replays_first_failure_and_seals_the_served_zip(tmp_pa
         "app.py", "tests/test_app.py", "README.md", "timba.json",
     ]
     assert [request.query for request in search.requests] == ["CSV documentación oficial técnica"]
-    assert [request["file"] for request in payloads] == ["app.py", "tests/test_app.py"] + ["app.py"] * int(repair)
+    expected_paths = ["app.py"] * (1 + int(truncate)) + ["tests/test_app.py"] + ["app.py"] * int(repair)
+    assert [request["file"] for request in payloads] == expected_paths
     assert all(json.dumps(case.args[1])[1:-1] not in json.dumps(payloads) for case in probe.cases)
     assert observed == [case.name for case in probe.cases]
 
