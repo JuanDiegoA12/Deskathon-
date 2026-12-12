@@ -1,6 +1,19 @@
 # Timba y Desarrollo · Deskathon 2026
 
-El objetivo del equipo es entregar una fábrica autónoma multiagente funcional para la hackatón.
+Timba convierte solicitudes escritas en lenguaje cotidiano en herramientas para tareas de tributación, contabilidad y auditoría. El equipo de la hackatón está formado por Matu (`mateocumbe-jpg`) y Juan (`JuanDiegoA12`). **Timba y Desarrollo** es el nombre del proyecto.
+
+## Descargar Timba
+
+Elige el instalador para tu equipo Intel o AMD de 64 bits. Descárgalo, ábrelo y sigue los pasos de instalación.
+
+| Sistema | Instalador |
+| --- | --- |
+| Windows 10 u 11 | [Descargar para Windows (.exe)](https://github.com/JuanDiegoA12/Deskathon-/releases/download/deskathon-2026-x64/Timba-Windows-x64.exe) |
+| Ubuntu, Linux Mint o Debian | [Descargar el paquete .deb](https://github.com/JuanDiegoA12/Deskathon-/releases/download/deskathon-2026-x64/Timba-Linux-amd64.deb) |
+| Fedora u openSUSE | [Descargar el paquete .rpm](https://github.com/JuanDiegoA12/Deskathon-/releases/download/deskathon-2026-x64/Timba-Fedora-openSUSE-x86_64.rpm) |
+| Arch Linux o Manjaro | [Descargar el paquete .pkg.tar.zst](https://github.com/JuanDiegoA12/Deskathon-/releases/download/deskathon-2026-x64/Timba-Arch-Manjaro-x86_64.pkg.tar.zst) |
+
+La primera preparación requiere internet, virtualización habilitada y 8 GB de RAM disponibles para el entorno. [Ver la publicación y las huellas SHA-256](https://github.com/JuanDiegoA12/Deskathon-/releases/tag/deskathon-2026-x64).
 
 ## Entrar a Timba con el instalador
 
