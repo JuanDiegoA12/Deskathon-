@@ -1,5 +1,11 @@
 # Progreso
 
+## Fase 3 · Deska y MCP
+
+- **Implementado.** El puente importa el JSON público, guarda el vínculo en la SQLite de Timba y consulta el estado completo desde el almacenamiento. La asociación es idempotente y no inicia ejecución.
+- **Evidencia.** 287 pruebas Pytest aprobadas y dos integraciones opt-in omitidas. Dos pruebas JavaScript aprobadas. La verificación de esta fase fue local.
+- **Compatibilidad.** El panel conserva el esquema 1. Se puede consultar `analyzing` en la CLI. Su exportación queda pendiente hasta que el proyecto avance o el panel amplíe las etapas admitidas. [Comandos y estado de Deska](JUAN_PROGRESS.md#fase-3--vínculo-persistente-entre-deska-y-timba).
+
 ## Fase 2 · Runtime de Juan
 
 - **Arranque real.** La composición `TrustedDeployment` carga las sondas ATS. Docker rootless, Ollama y SearXNG pasaron sus comprobaciones. Uvicorn en loopback devolvió un diagnóstico disponible bajo autenticación M10.

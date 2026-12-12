@@ -1,5 +1,43 @@
 # Avance de Juan · 11 de diciembre de 2026
 
+## Fase 3 · Vínculo persistente entre Deska y Timba
+
+### Cambios y decisiones
+
+- La CLI del núcleo `python -m timba show` devuelve `ProjectStatus`: incluye `execution_requested` y omite los resultados y artefactos internos. El puente lee el `ProjectState` validado y los eventos desde la misma SQLite de Timba. La exportación ya no requiere un volcado de `show` ni correcciones manuales.
+- La tabla `deska_requests` guarda un vínculo único por solicitud y por proyecto. El alta del proyecto en cola, su evento inicial y el vínculo se confirman en una sola transacción. El puente reutiliza la transacción y la validación del almacenamiento existente. Inserta el estado inicial dentro de esa transacción porque `SQLiteStore.create()` inicia la suya. La API, el orquestador y sus contratos conservan sus interfaces.
+- Reimportar el mismo UUID y texto devuelve el proyecto vinculado, incluso tras reabrir la base. Un texto distinto con el mismo UUID, un intento de reasignar el vínculo o un proyecto asociado a otra solicitud producen un error. Los proyectos antiguos solo se vinculan mediante un UUID explícito y un texto coincidente.
+- El formato de salida conserva `schema: 1`. La proyección incluye la revisión real, el código de error, el resultado de validación y referencias opacas de entregas aceptadas. Excluye texto de la solicitud, resultados internos, mensajes de error, detalles de eventos y credenciales reconocibles. Bloquea la exportación si la ejecución reservó recursos privados. Los campos de consumo quedan vacíos cuando el puente no dispone de métricas persistidas.
+- Archivos de esta fase: [adaptador Python](timba/runtime/deska.py), [pruebas del puente](tests/test_juan_deska_sqlite.py), [PROGRESS.md](PROGRESS.md) y este informe.
+
+### Operación desde la raíz del checkout
+
+Indica la misma base SQLite que usas en Timba. Si omites `--db`, la CLI usa `TIMBA_DB` o `timba.sqlite3`. El archivo de solicitud debe venir del panel y declarar contenido público. El alta crea un proyecto en cola sin reservar su ejecución ni iniciar la generación.
+
+```bash
+TIMBA_DESKA_DB="$HOME/.local/share/timba/demo.sqlite3"
+.venv/bin/python -m timba.runtime.deska --db "$TIMBA_DESKA_DB" import-request solicitud.json
+.venv/bin/python -m timba.runtime.deska --db "$TIMBA_DESKA_DB" show-project UUID_DE_SOLICITUD
+.venv/bin/python -m timba.runtime.deska --db "$TIMBA_DESKA_DB" export-status UUID_DE_SOLICITUD --public-snapshot > estado-panel.json
+```
+
+Usa el valor `request_id` del primer comando para consultar y exportar. Abre `estado-panel.json` con **Importar estado de Timba**. El panel exige que una actualización tenga una revisión superior a la última importada.
+
+Si el panel ya muestra un proyecto de la prueba manual anterior, registra primero su UUID explícito en la misma base para mantener el vínculo que ese panel conoce.
+
+```bash
+.venv/bin/python -m timba.runtime.deska --db "$TIMBA_DESKA_DB" import-request solicitud.json --project-id UUID_DEL_PROYECTO_EXISTENTE
+```
+
+### Comprobaciones y límites
+
+- Pytest completo con las integraciones de servicios desactivadas. **287 aprobadas, 0 fallidas, 2 omitidas** (Ollama y Docker opt-in) y una advertencia de deprecación de Starlette TestClient. Las nueve regresiones nuevas cubren concurrencia, rollback, reinicio, conflictos, estados completos, privacidad y la proyección compatible. La CLI se comprobó también en procesos independientes sobre una SQLite temporal.
+- Node aprobó dos pruebas del panel y la comprobación de sintaxis. Las cuatro acciones MCP procesaron en una prueba local un snapshot real del adaptador con almacenamiento simulado. Las pruebas en Deska Desktop y la invocación de `read_status` desde OpenCode corresponden a la evidencia manual reportada por Juan. No se repitieron en esta sesión.
+- El panel SDK 8 conserva el intercambio explícito de archivos con permiso `agent`. Esa configuración no admite acceso directo a hosts de red. Su lista de etapas aún no incluye `analyzing`. La consulta local muestra esa etapa y la exportación se rechaza mientras está activa. Las proyecciones posteriores incluyen hasta 25 eventos recientes compatibles; los eventos de análisis permanecen en SQLite. Añadir esa etapa al panel requiere una fase con cambios de interfaz autorizados. [MCP de Deska](https://www.deska.dev/docs/panel-mcp)
+- Se partió de `4e0bc038316d233565d02a72c2a88c72a0214929` en `feature/juan-core`. Se usaron Superpowers para diagnóstico, TDD y verificación y las skills locales `timba-deska-mcp` y `timba-core`. La verificación usó datos sintéticos locales, sin proveedores externos ni generación de OpenCode.
+
+---
+
 ## Fase 2 · Activación operativa de M05/M10
 
 ### Revisión y alcance
@@ -90,7 +128,7 @@ Se conservó el manifest SDK 8 y el flujo de archivos anterior. Un paquete con p
 | `OpenCodeRunner.build(request)` y `repair(request)` | `BuildRequest → BuildResponse`. La composición proporciona `BuildOptions` con clasificación y permiso. `report(operation_id)` muestra eventos, duración, archivos y consumo. |
 | `DockerSandbox.run(workspace, args, timeout)` | Recibe una carpeta autorizada y argumentos separados. Devuelve `ProcessResult` o `RuntimeFailure`. |
 | `Validator.test(request)` y `verify(request)` | `TestRequest → ValidationResult`. `report(operation_id)` da recuentos, errores de pytest y duración si la validación se ejecutó. |
-| `deska.submit_request(path, intake)` | Valida el JSON público y llama a la entrada inyectada. El núcleo debe vincular `request_id` con `ProjectState.id` y deduplicar el UUID. |
+| `deska.submit_request(path, intake)` | Valida el JSON público. `SQLiteDeskaIntake` guarda el vínculo persistente en la misma base que Timba y deduplica el UUID. |
 | `deska.export_snapshot(...)` | Recibe un `ProjectState` real, eventos opcionales y autorización explícita. Importar el JSON serializado con `by_alias=True`. |
 
 Los puertos son síncronos. Desde una ruta FastAPI asíncrona, ejecútalos en un hilo de trabajo. Los fallos esperados salen como `RuntimeFailure` del núcleo. Los servicios guardan un historial en memoria de 64 operaciones recientes por instancia. Al reiniciar, el núcleo debe conservar el vínculo entre operaciones y artefactos.
@@ -113,17 +151,7 @@ TIMBA_DOCKER_CONTEXT=rootless TIMBA_TEST_DOCKER_IMAGE=sha256:ID_LOCAL .venv/bin/
 
 ## Deska y MCP
 
-1. En Deska Desktop 2.9.0 o posterior, abre **Build a panel → Load a folder** y selecciona [deska/community-panel](deska/community-panel). Autoriza el permiso `agent` para las acciones MCP.
-2. Registra una descripción pública y guarda la solicitud JSON. Valídala con el comando siguiente. La composición futura de Matu recibirá el mismo modelo mediante `submit_request`.
-3. Con un `ProjectState` real exportado por el núcleo, genera el estado público e impórtalo desde el panel. Si se dispone de ellos, pasa `--events`, `--provider`, `--model` y `--usage` para mostrar los datos observados.
-4. Usa **Try an action** para comprobar las cuatro acciones con el panel abierto y cerrado. Comprueba el flujo desde una tarea supervisada autorizada. [Prueba del panel](https://www.deska.dev/docs/panel-debugging) · [Acciones de Deska](https://www.deska.dev/docs/panel-mcp).
-
-```bash
-.venv/bin/python -m timba.runtime.deska validate-request solicitud.json
-.venv/bin/python -m timba.runtime.deska export-status solicitud.json estado-nucleo.json --public-snapshot > estado-panel.json
-```
-
-El manifest usa `schema: 1` y `sdk: 8`. La política de Deska impide declarar acceso de red junto con MCP, así que el intercambio es manual y local. Los documentos importados requieren revisión de la persona. La escritura del estado y resultados permanece bajo control del núcleo. Los agentes consultan las proyecciones mediante las acciones de lectura. [Manifest de Deska](https://www.deska.dev/docs/panel-manifest) · [Restricciones de Deska](https://www.deska.dev/docs/panel-sandbox).
+En Deska Desktop abre **Build a panel → Load a folder** y selecciona [deska/community-panel](deska/community-panel). Autoriza `agent` para las acciones MCP. Usa el [flujo de fase 3](#operación-desde-la-raíz-del-checkout) para registrar la solicitud, exportar el estado de SQLite e importarlo en el panel. Para comprobar las cuatro acciones desde el escritorio, usa **Try an action** con el panel abierto y cerrado y una tarea supervisada autorizada. [Prueba del panel](https://www.deska.dev/docs/panel-debugging) · [Acciones de Deska](https://www.deska.dev/docs/panel-mcp)
 
 ## Evidencia, decisiones y límites
 
