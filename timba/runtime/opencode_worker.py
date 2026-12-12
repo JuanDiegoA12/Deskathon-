@@ -71,6 +71,10 @@ def check_isolation():
         raise ValueError("unexpected CPU quota")
     if not os.statvfs("/").f_flag & os.ST_RDONLY or not os.statvfs("/seed").f_flag & os.ST_RDONLY:
         raise ValueError("unexpected writable mount")
+    policy = Path("/etc/opencode/opencode.json")
+    if not os.statvfs(policy).f_flag & os.ST_RDONLY:
+        raise ValueError("unexpected writable OpenCode policy")
+    json.loads(policy.read_text(encoding="utf-8"))
     if Path("/var/run/docker.sock").exists() or Path("/run/user/1000/docker.sock").exists():
         raise ValueError("unexpected Docker socket")
 

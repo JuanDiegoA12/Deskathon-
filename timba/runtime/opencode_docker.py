@@ -232,7 +232,11 @@ class DockerOpenCode:
                 relay = Path(relay_name) / "relay.sock"
                 model = args[2] if workspace is not None else "opencode/big-pickle"
                 policy = {**_POLICY, "model": model}
-                relay.with_name("opencode.json").write_text(json.dumps(policy), encoding="utf-8")
+                policy_path = relay.with_name("opencode.json")
+                policy_path.write_text(json.dumps(policy), encoding="utf-8")
+                # The unprivileged UID in Docker must be able to read this bind mount.
+                # The parent directory on the host is private to the operator.
+                policy_path.chmod(0o444)
                 if workspace is not None:
                     if any(reserved_path(path.relative_to(workspace)) for path in artifact_files(workspace)):
                         raise failure(ErrorCode.INVALID_INPUT, "Una entrada de construcción contiene configuración reservada.")

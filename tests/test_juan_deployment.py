@@ -176,3 +176,34 @@ def test_gateway_blocks_every_other_authority_and_method(tmp_path, monkeypatch, 
             client.connect(str(path))
             client.sendall(request_line)
             assert client.recv(1024).startswith(b"HTTP/1.1 403")
+
+
+def test_system_policy_is_readable_with_restrictive_umask(tmp_path, monkeypatch):
+    import os
+    import stat
+    from contextlib import nullcontext
+    from pathlib import Path
+    from time import monotonic
+
+    from timba.runtime import opencode_docker
+    from timba.runtime.sandbox import DockerStatus
+
+    executor = opencode_docker.DockerOpenCode(tmp_path, "sha256:" + "a" * 64, tmp_path / "opencode", "a" * 64)
+    monkeypatch.setattr(executor, "_check_binary", lambda: None)
+    monkeypatch.setattr(executor.sandbox, "status", lambda *args: DockerStatus("rootless", True, True))
+    monkeypatch.setattr(executor.sandbox, "_check_image", lambda *args: None)
+    monkeypatch.setattr(opencode_docker, "_gateway", lambda *args: nullcontext())
+
+    def run_container(context, name, command, deadline, cancel):
+        mount = next(arg for arg in command if arg.endswith("target=/etc/opencode/opencode.json,readonly"))
+        path = Path(mount.removeprefix("type=bind,source=").split(",", 1)[0])
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.stat().st_mode) == 0o444
+        return ProcessResult(0, opencode_docker.PROBE_OK, "")
+
+    monkeypatch.setattr(executor.sandbox, "_run_container", run_container)
+    umask = os.umask(0o077)
+    try:
+        assert executor._run(["--probe"], None, monotonic() + 5, None).exit_code == 0
+    finally:
+        os.umask(umask)

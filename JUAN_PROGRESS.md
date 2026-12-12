@@ -1,5 +1,31 @@
 # Avance de Juan · 11 de diciembre de 2026
 
+## Fase 4 · Prueba real del motor aislado
+
+### Resultado
+
+El 11 de diciembre de 2026 a las 20:34, hora de Bogotá, el runner inició una prueba real con `opencode/big-pickle`. La solicitud pública sintética pedía `suma.py` con `sumar(a, b)`, las pruebas `test_suma.py`, un README y el manifiesto `timba.json`. El cliente nativo emitió `step_start` y recibió HTTP **429** `provider.free-limit`. Timba registró `quota_exhausted` y la operación terminó con código 1 del proceso nativo. El proveedor indicó `retryAfterMs: 80818000` (22 h 26 min 58 s). Se realizó una sola ejecución de generación.
+
+El almacén del proyecto de prueba quedó vacío. No hubo referencias de artefactos, código generado, ejecución de pytest del candidato ni reparación. La tarifa cero se confirmó en el catálogo oficial antes de enviar la solicitud. El error no reportó tokens ni costo de la ejecución. El runtime conservó `FREE_ONLY=true` y `MAX_COST_USD=0`. [Catálogo oficial de OpenCode](https://opencode.ai/docs/console/api/models/)
+
+- Revisión probada en `feature/juan-core`: `4e61fcc6d0df5b930b620d47a922bae88f69c607`.
+- Proyecto de prueba `a2b8c2cf-625f-4316-9259-3efe289a083d`. Operación de construcción `ce14dd9b-4ac4-44e1-8d17-3479b14e06fb`.
+- Evidencia local `~/.local/share/timba/artifacts/.fase4-a2b8c2cf-625f-4316-9259-3efe289a083d.json`.
+
+### Aislamiento comprobado
+
+- OpenCode v2.5.1 coincidió con el SHA-256 aprobado `68a16c6e3c1ee6d1872bfdc8d5f42aeedfed863cfff3fc4a69e895678d9e025b`.
+- Docker Engine 29.10.2 operó en contexto `rootless`, con systemd, cgroup v2, seccomp y la imagen aprobada `sha256:7850b38084b48cb12c0b2cadba251662462e93d1f36ea8024319a7841fba7390`.
+- La sonda del contenedor de validación observó UID 65534, 1 CPU, 512 MiB, 64 procesos, swap 0, capacidades efectivas 0, `no_new_privs`, raíz y workspace de solo lectura, solo la interfaz `lo` y ausencia del socket Docker. La imagen contenía pytest 8.4.2.
+
+### Corrección y verificación
+
+- La revisión de permisos reprodujo que `umask 077` dejaba la política temporal de OpenCode en `0600`, ilegible para UID 65534. El ejecutor la prepara en `0444` dentro de un directorio privado `0700` y conserva el bind mount de solo lectura. El worker bloquea el arranque si el archivo no se puede leer como JSON desde ese montaje. El preflight corregido pasó en el Docker rootless real con `umask 077` y sin otra inferencia. Cambios en [opencode_docker.py](timba/runtime/opencode_docker.py), [opencode_worker.py](timba/runtime/opencode_worker.py) y [test_juan_deployment.py](tests/test_juan_deployment.py).
+- **Regresión del repositorio:** 288 pruebas Python aprobadas, 0 fallidas, 2 opt-in omitidas y una advertencia de Starlette TestClient. Las dos pruebas JavaScript del panel pasaron. Estos resultados verifican el repositorio y son independientes de la prueba bloqueada de generación.
+- El siguiente intento queda pendiente de cuota gratuita disponible. Debe repetir la suma sintética, recuperar los archivos por `ArtifactStore.resolve` y ejecutar los tests con `Validator` dentro de Docker. También queda pendiente observar el uso real de las herramientas de escritura con la política corregida. La demostración ATS no se inició.
+
+---
+
 ## Fase 3 · Vínculo persistente entre Deska y Timba
 
 ### Cambios y decisiones

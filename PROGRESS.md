@@ -1,5 +1,11 @@
 # Progreso
 
+## Fase 4 · Prueba real de OpenCode aislado
+
+- **Resultado.** OpenCode alcanzó Big Pickle tras la verificación de tarifa cero y recibió HTTP 429. La ejecución de la suma sintética terminó sin archivos ni pruebas del candidato.
+- **Aislamiento.** Las sondas verificaron Docker rootless, la imagen y los límites. La política temporal de OpenCode ahora permanece legible por el usuario del contenedor con `umask 077` y montada en solo lectura. El preflight corregido pasó sin inferencia.
+- **Pruebas y pendiente.** 288 pruebas Python aprobadas, dos opt-in omitidas y dos JavaScript aprobadas. La generación, la recuperación y pytest del candidato dependen de que se restablezca la cuota gratuita. [Evidencia de fase 4](JUAN_PROGRESS.md#fase-4--prueba-real-del-motor-aislado).
+
 ## Fase 3 · Deska y MCP
 
 - **Implementado.** El puente importa el JSON público, guarda el vínculo en la SQLite de Timba y consulta el estado completo desde el almacenamiento. La asociación es idempotente y no inicia ejecución.
