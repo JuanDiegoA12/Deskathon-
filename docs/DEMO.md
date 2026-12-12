@@ -4,43 +4,38 @@ Muestra una conciliación con dos listados sintéticos inspirados en el Anexo Tr
 
 ## Primera demostración integrada
 
-El objetivo prioritario es `CSV_DUPLICADOS`, con proyecto nuevo y el [contrato de aceptación](../CONTRACTS.md#identidad-planes-y-observaciones-m11). En la revisión `1eea6be` de Juan todavía no se publicó la fábrica de sondas de esa fase. El ensayo 5G anterior rechazó `app.py` por sintaxis y terminó antes del Verificador. Los ensayos históricos se conservan como evidencia.
+La fase 6 usa el criterio `CSV_DUPLICADOS` y un proyecto nuevo. El catálogo de aceptación queda fijado en SQLite antes de llamar al Desarrollador. El perfil de ATS es independiente. [Contrato M11](../CONTRACTS.md#identidad-planes-y-observaciones-m11)
 
-En el equipo de Juan, abre el checkout del commit de integración y activa su entorno Python existente. Configura un archivo SQLite privado y nuevo en `TIMBA_DB`, un directorio privado existente en `TIMBA_M05_ARTIFACT_ROOT`, el SHA-256 de la imagen aprobada en `TIMBA_M05_DOCKER_IMAGE`, el token local en `TIMBA_API_TOKEN` y temas públicos autorizados en `TIMBA_M05_PUBLIC_TOPICS`. La imagen debe tener Python y Pytest. Configura `TIMBA_FINAL_PROBES_FACTORY` con el `modulo:funcion` real de Juan que devuelva únicamente el catálogo de `CSV_DUPLICADOS`. La comprobación controlada de selección usa un marcador sintético y conserva ATS como catálogo separado.
+### Arranque en Fedora
 
-```bash
-(
-  set -eu
-  : "${TIMBA_FINAL_PROBES_FACTORY:?Configura el proveedor de sondas CSV_DUPLICADOS de Juan}"
-  : "${TIMBA_API_TOKEN:?Configura el token local}"
-  : "${TIMBA_DB:?Configura la base privada de la demostración}"
-  : "${TIMBA_M05_ARTIFACT_ROOT:?Configura el directorio privado de artefactos}"
-  : "${TIMBA_M05_DOCKER_IMAGE:?Configura la imagen de validación aprobada}"
-  : "${TIMBA_M05_PUBLIC_TOPICS:?Configura el catálogo de temas públicos}"
-  export TIMBA_FINAL_PROBES_FACTORY TIMBA_API_TOKEN TIMBA_DB
-  export TIMBA_M05_ARTIFACT_ROOT TIMBA_M05_DOCKER_IMAGE TIMBA_M05_PUBLIC_TOPICS
-  export FREE_ONLY=true MAX_COST_USD=0 TIMBA_PROFILE=local
-  export TIMBA_DOCKER_CONTEXT="${TIMBA_DOCKER_CONTEXT:-rootless}"
-  export OLLAMA_BASE_URL="${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
-  export TIMBA_M05_SEARCH_ENDPOINT="${TIMBA_M05_SEARCH_ENDPOINT:-http://127.0.0.1:8888/search}"
-  export TIMBA_M05_SEARCH_LOOPBACK=true
-  export TIMBA_M05_LOCAL_RUNTIME_ID=demo-csv-duplicados
-  export TIMBA_RUNTIME_FACTORY=timba.final_demo:create_runtime
-  python -m uvicorn timba.runtime.deployment:create_app --factory --host 127.0.0.1 --no-proxy-headers --limit-concurrency 16
-)
-```
-
-La fábrica comprueba Ollama, SearXNG y Docker al cargar. Para verificar el sandbox sin lanzar una inferencia adicional:
+Desde la raíz del checkout de fase 6, con la imagen local que Juan aprobó y el entorno `.venv` existente, ejecuta:
 
 ```bash
-TIMBA_TEST_DOCKER_IMAGE="$TIMBA_M05_DOCKER_IMAGE" \
-  python -m pytest -q tests/test_juan_runtime_integration.py -k rootless_docker
+TIMBA_M05_DOCKER_IMAGE="$(docker --context "${TIMBA_DOCKER_CONTEXT:-rootless}" image inspect \
+  --format '{{.Id}}' timba-sandbox:local)" bash scripts/demo_fase6.sh
 ```
 
-1. Abre Timba, autentícate y confirma que el motor está disponible. Presenta la solicitud CSV publicada por Juan sin incluir los datos de las sondas. Solicita una CLI Python, archivos `app.py`, `tests/test_app.py` y README, y manifiesto producido por Timba.
-2. Conserva el UUID y los eventos. Comprueba análisis, investigación, diseño y formato `cli`, y que el criterio seleccionado sea `CSV_DUPLICADOS`. El catálogo ATS sigue disponible como perfil separado.
-3. La composición activa el constructor modular de Juan. Si la primera respuesta de un archivo es inválida, registra ruta, diagnóstico, tiempo e inferencia. La validación sintáctica y la reparación de candidatos ya publicados existen. Para una reparación previa a publicación, Juan debe conservar un contador único de inferencias y plazo, pedir solo el archivo rechazado y rechazar de nuevo si el resultado sigue inválido.
-4. Exige que la validación técnica y las sondas se ejecuten en Docker rootless, que aprueben los controles aplicables y que el ZIP entregado coincida con su huella. Guarda resultados por criterio, modelo, tiempos, consumo, código y huella. Exporta a Deska solo un resultado real mediante el contrato de Juan.
+Si ya tienes el SHA-256 aprobado registrado, puedes usar ese valor directamente. El script verifica que coincida con el ID actual de `timba-sandbox:local`, comprueba SELinux Enforcing, las huellas de los dos modelos en Ollama y una consulta pública a SearXNG. Comprueba dentro del sandbox la ejecución sin red, el usuario no privilegiado, seccomp, el volumen de solo lectura, Python y Pytest y los límites de CPU, memoria y procesos. Si falla un requisito, el script termina antes de habilitar la interfaz. El guion no cambia SELinux ni el firewall. OpenCode queda instalado para los despliegues que lo usan, mientras esta demo usa el constructor modular Ollama. El arranque y el preflight no hacen inferencias.
+
+El guion crea un directorio privado bajo el hogar, con SQLite, artefactos y un token nuevo en el archivo `token` con permisos privados. Muestra la ruta del archivo sin mostrar el token. Uvicorn escucha en `127.0.0.1:8000`. Los valores predeterminados son el contexto Docker `rootless`, Ollama `http://127.0.0.1:11434` y SearXNG `http://127.0.0.1:8888/search`.
+
+### Contrato público de CSV_DUPLICADOS
+
+- Invocación `python app.py --csv '<texto CSV>'`. El CSV usa encabezado exacto `clave,importe`, comillas CSV y dos campos no vacíos por fila. El encabezado solo es válido. Las claves son texto exacto, incluidos los ceros iniciales. El importe está presente y no interviene en el conteo.
+- Si la entrada es válida, stdout contiene exclusivamente `{"duplicados": {"<clave>": <cantidad>}}`. El objeto raíz tiene solo la propiedad `duplicados`, cuyo valor es un mapa de claves a enteros de al menos 2. El entero cuenta **todas** las apariciones. Sin duplicados devuelve `{"duplicados": {}}`. El orden de las filas y el orden de las propiedades JSON son irrelevantes. Código de salida 0 y stderr vacío.
+- Si la entrada es inválida, el código de salida es 2, stdout queda vacío y stderr contiene exactamente `entrada CSV inválida` seguido de un salto de línea. El programa usa la biblioteca estándar de Python y se entrega con `tests/test_app.py` y `README.md`. Timba genera el manifiesto `timba.json`.
+
+### Recorrido y evidencia
+
+1. Abre Timba, introduce el token y confirma que el motor está disponible. Selecciona el tema público `CSV`. Crea un proyecto con esta solicitud y pulsa **Iniciar ejecución**.
+
+   > Necesito una herramienta de línea de comandos en Python que reciba en `--csv` el texto CSV con columnas `clave,importe` y devuelva en JSON cuántas veces aparecen las claves repetidas. Conserva los ceros iniciales, cuenta todas las apariciones y rechaza entradas inválidas. Entrega `app.py`, `tests/test_app.py` y `README.md`. Usa solo la biblioteca estándar en la aplicación y procesa datos sintéticos, sin llamar a servicios externos.
+
+2. Conserva UUID, eventos, fuentes y diseño. El formato esperado es `cli` y el único criterio del catálogo es `CSV_DUPLICADOS`. Los casos y sus resultados esperados se usan solo en la validación independiente.
+3. El Desarrollador dispone de **3 inferencias en total y 1800 s de plazo de proyecto**, desde la primera reserva hasta el vencimiento. Incluye llamadas fallidas y las reparaciones del Verificador. El contexto es de 8192 tokens, con hasta 2048 de salida para el módulo y 1024 para la suite. Si falla la sintaxis, puede pedir solo el archivo afectado una vez por intento, dentro de los límites. El presupuesto de API queda en USD 0. Guarda las líneas del registro vinculadas a UUID de proyecto e inferencia, sin guardar el token ni copiar las entradas de las sondas.
+4. Revisa la ejecución de Pytest y las sondas en Docker rootless, el resultado de los controles de seguridad y la huella SHA-256 del ZIP. Si se aprueba, descarga desde la interfaz y guarda el archivo y la huella. Consulta su README y ejecuta una entrada sintética de tu elección dentro del sandbox aprobado. Si se rechaza, conserva el diagnóstico y la última etapa alcanzada.
+
+Las pruebas de desarrollo usan dobles de transporte y respuestas controladas. Quedan pendientes el preflight en Fedora, la generación autónoma, la validación aislada del candidato generado y la descarga real de su ZIP.
 
 ## Estado y preparación
 

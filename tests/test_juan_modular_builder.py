@@ -1,5 +1,5 @@
 import json
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 
@@ -89,7 +89,7 @@ def test_modular_build_assembles_a_buildrunner_package(tmp_path):
 
 
 @pytest.mark.parametrize("bad", [
-    "...\n", "`...`", "pass", "def main():\n    ...", "code(", {"path": "timba.json", "content": SOURCE},
+    "...\n", "pass", "def main():\n    ...", {"path": "timba.json", "content": SOURCE},
     {"path": "../otro.py", "content": SOURCE}, "def label():\n    return 'é' * 1\n" + "#" * 17000,
 ])
 def test_invalid_first_file_stops_without_a_second_call(tmp_path, bad):
@@ -170,3 +170,162 @@ def test_modular_call_rejects_input_without_context_headroom_before_inference(tm
     with pytest.raises(RuntimeFailure, match="límites locales"):
         runner.build(build_request())
     assert packets == [] and not list(tmp_path.iterdir())
+
+
+def test_syntax_repair_regenerates_only_the_file_and_accounts_for_all_calls(tmp_path, monkeypatch):
+    from timba.runtime.models import Provider
+
+    transport, packets = transport_for("def duplicar(valor:\n", SOURCE, TEST)
+    provider = Ollama(request=transport)
+    calls = []
+    generate = Provider.generate_until
+
+    def record(call, deadline):
+        calls.append((call, deadline))
+        return generate(provider, call, deadline)
+
+    monkeypatch.setattr(provider, "generate_until", record)
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), provider, modular=True)
+    request = build_request()
+    ref, = runner.build(request).artifact_refs
+
+    first, repair, tests = [json.loads(packet["messages"][1]["content"]) for packet in packets]
+    assert first["file"] == repair["file"] == "calcular.py"
+    assert repair["syntax_repair"]["diagnostic"]["line"] == 1
+    assert repair["syntax_repair"]["content"] == "def duplicar(valor:\n"
+    assert tests["file"] == "tests/test_calcular.py"
+    assert "syntax_repair" not in tests
+    assert [call.operation_id for call, _ in calls] == [
+        uuid5(request.operation_id, "calcular.py"),
+        uuid5(request.operation_id, "calcular.py:syntax-repair"),
+        uuid5(request.operation_id, "tests/test_calcular.py"),
+    ]
+    assert calls[0][1] == calls[1][1] == calls[2][1]
+    assert [call.max_tokens for call, _ in calls] == [1024, 1024, 1024]
+    assert runner.report(request.project_id, ref).completion_tokens == 90
+
+
+@pytest.mark.parametrize(("responses", "expected_calls", "diagnostic"), [
+    (("def incompleto(\n", "def aún_incompleto(\n"), 2, "sintaxis"),
+    (("def incompleto(\n", SOURCE, "def test_incompleto(\n"), 3, "sintaxis"),
+    ((SOURCE, "def test_incompleto(\n", "def test_peor(\n"), 3, "sintaxis"),
+    (("def incompleto(\n", "import forbidden_package\n" + SOURCE), 2, "dependencias"),
+    (("def incompleto(\n", "return 2\n"), 2, "sintaxis"),
+])
+def test_syntax_repair_is_bounded_and_failed_files_never_publish(tmp_path, responses, expected_calls, diagnostic):
+    transport, packets = transport_for(*responses)
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), Ollama(request=transport), modular=True)
+    with pytest.raises(RuntimeFailure, match=diagnostic) as error:
+        runner.build(build_request())
+    assert error.value.failure.code == ErrorCode.INVALID_OUTPUT
+    assert len(packets) == expected_calls
+    assert not list(tmp_path.iterdir())
+
+
+def test_syntax_repair_never_sends_a_rejected_credential_back(tmp_path):
+    transport, packets = transport_for('password="sintetico_y_privado"\ndef incompleto(\n')
+    runner = OllamaBuildRunner(ArtifactStore(tmp_path), Ollama(request=transport), modular=True)
+    with pytest.raises(RuntimeFailure, match="dato prohibido"):
+        runner.build(build_request())
+    assert len(packets) == 1
+    assert not list(tmp_path.iterdir())
+
+
+def test_global_budget_survives_new_runner_and_counts_a_failed_call(tmp_path):
+    from timba.contracts import Stage, operation_id_for
+    from timba.storage import SQLiteStore
+
+    projects = SQLiteStore(tmp_path / "projects.sqlite3")
+    project = projects.create("Calcular dos veces un valor")
+    project = projects.transition(project, Stage.BUILDING, "fixture")
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    store = ArtifactStore(root)
+
+    transport, packets = transport_for(SOURCE, TEST, HttpError(503))
+    runner = OllamaBuildRunner(store, Ollama(request=transport), modular=True, project_store=projects)
+    initial = build_request(project_id=project.id).model_copy(update={
+        "operation_id": operation_id_for(project.id, Stage.BUILDING, 0),
+    })
+    ref, = runner.build(initial).artifact_refs
+    project = projects.transition(project, Stage.REPAIRING, "fixture", changes={"repairs": 1})
+    repair = build_request(project_id=project.id, previous_artifacts=[ref])
+    repair = repair.model_copy(update={
+        "operation_id": operation_id_for(project.id, Stage.REPAIRING, 1),
+        "specification": {**repair.specification, "repair": {"attempt": 1, "checks": ["CHECK: el caso falló."]}},
+    })
+    with pytest.raises(RuntimeFailure) as upstream:
+        runner.build(repair)
+    assert upstream.value.failure.code == ErrorCode.UNAVAILABLE
+    assert len(packets) == 3
+
+    transport, packets = transport_for()
+    reopened = OllamaBuildRunner(store, Ollama(request=transport), modular=True,
+                               project_store=SQLiteStore(projects.path))
+    with pytest.raises(RuntimeFailure, match="Presupuesto"):
+        reopened.build(repair.model_copy(update={"operation_id": uuid4()}))
+    assert not packets
+    assert {path.name for path in (root / str(project.id)).iterdir()} == {ref, f".ollama-{ref}.json"}
+
+
+def test_resume_reuses_private_file_response_without_another_inference(tmp_path, monkeypatch):
+    from timba.contracts import Stage
+    from timba.storage import SQLiteStore
+
+    projects = SQLiteStore(tmp_path / "projects.sqlite3")
+    project = projects.transition(projects.create("Proyecto CLI"), Stage.BUILDING, "fixture")
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    store = ArtifactStore(root)
+    transport, packets = transport_for(SOURCE)
+    runner = OllamaBuildRunner(store, Ollama(request=transport), modular=True, project_store=projects)
+    request = build_request(project_id=project.id)
+
+    def stop_before_tests(*_args, **_kwargs):
+        raise InterruptedError
+
+    monkeypatch.setattr("timba.runtime.local_builder._interface", stop_before_tests)
+    with pytest.raises(InterruptedError):
+        runner.build(request)
+    assert len(packets) == 1 and not list(root.iterdir())
+    monkeypatch.undo()
+
+    transport, packets = transport_for(TEST)
+    runner = OllamaBuildRunner(store, Ollama(request=transport), modular=True,
+                               project_store=SQLiteStore(projects.path))
+    ref, = runner.build(request).artifact_refs
+    assert len(packets) == 1 and json.loads(packets[0]["messages"][1]["content"])["file"] == "tests/test_calcular.py"
+    assert runner.report(project.id, ref).completion_tokens == 60
+
+
+def test_resume_accepts_an_integral_receipt_from_before_fase6(tmp_path):
+    from timba.contracts import Stage
+    from timba.storage import SQLiteStore
+
+    root = tmp_path / "artifacts"
+    root.mkdir()
+    store = ArtifactStore(root)
+    projects = SQLiteStore(tmp_path / "projects.sqlite3")
+    project = projects.transition(projects.create("Proyecto CLI"), Stage.BUILDING, "fixture")
+    request = build_request(project_id=project.id)
+    transport, _ = transport_for(SOURCE, TEST)
+    previous = OllamaBuildRunner(store, Ollama(request=transport), modular=True).build(request)
+    transport, packets = transport_for()
+    reopened = OllamaBuildRunner(store, Ollama(request=transport), modular=True, project_store=projects)
+    assert reopened.build(request.model_copy(update={"timeout_seconds": 1800.0})) == previous
+    assert not packets
+
+
+def test_global_deadline_expires_after_reopening_sqlite(tmp_path, monkeypatch):
+    from timba.contracts import Stage
+    from timba.storage import SQLiteStore
+
+    projects = SQLiteStore(tmp_path / "projects.sqlite3")
+    project = projects.transition(projects.create("Proyecto CLI"), Stage.BUILDING, "fixture")
+    monkeypatch.setattr("timba.storage.time", lambda: 1000.0)
+    expiry, _ = projects.reserve_local_inference(project.id, uuid4(), "fingerprint", 3, 1800)
+    assert expiry == 2800.0
+    monkeypatch.setattr("timba.storage.time", lambda: 2800.0)
+    with pytest.raises(RuntimeFailure, match="Plazo global") as error:
+        SQLiteStore(projects.path).reserve_local_inference(project.id, uuid4(), "fingerprint", 3, 1800)
+    assert error.value.failure.code == ErrorCode.TIMEOUT

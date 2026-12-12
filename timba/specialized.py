@@ -618,9 +618,10 @@ class Architect:
 class Developer:
     role = AgentRole.BUILDER
 
-    def __init__(self, runner: BuildRunner, privacy: PrivacyPolicy):
+    def __init__(self, runner: BuildRunner, privacy: PrivacyPolicy, *, timeout_seconds: Timeout = 600):
         self.runner = runner
         self.privacy = privacy
+        self.timeout_seconds = timeout_seconds
 
     def run(self, task: AgentTask, *, is_cancelled: CancellationCheck) -> AgentResult:
         _check_cancelled(is_cancelled)
@@ -649,7 +650,7 @@ class Developer:
             raise _fail(ErrorCode.INVALID_INPUT, "La solicitud de construcción contiene posibles credenciales.")
         request = BuildRequest(
             operation_id=task.operation_id, project_id=task.project_id,
-            specification=specification, previous_artifacts=candidates,
+            specification=specification, previous_artifacts=candidates, timeout_seconds=self.timeout_seconds,
         )
         built = _port_output(BuildResponse, self.runner.build(request))
         _check_cancelled(is_cancelled)
@@ -717,10 +718,11 @@ def create_specialized_agents(
     require_security: bool = False,
     security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] | None = None,
     design_coverage: DesignCoverage | None = None,
+    build_timeout_seconds: Timeout = 600,
 ) -> AgentSet:
     policy = privacy if privacy is not None else PrivacyPolicy()
     timeouts = inference_timeouts if inference_timeouts is not None else InferenceTimeouts()
-    developer = Developer(build, policy)
+    developer = Developer(build, policy, timeout_seconds=build_timeout_seconds)
     architect = Architect(
         model, policy, environment, timeout_seconds=timeouts.architect, acceptance_catalog=acceptance_catalog,
         require_security=require_security, security_by_format=security_by_format, design_coverage=design_coverage,

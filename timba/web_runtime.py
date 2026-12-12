@@ -14,7 +14,7 @@ from .agents import AgentSet
 from .contracts import (
     BuildRequest, BuildResponse, BuildRunner, Contract, ErrorCode, Failure,
     ModelProvider, ModelRequest, ModelResponse, ProjectState, RuntimeFailure,
-    SearchProvider, SecurityControlId, TestRequest, TestRunner, ValidationResult,
+    SearchProvider, SecurityControlId, TestRequest, TestRunner, Timeout, ValidationResult,
 )
 from .environment import AuthorizedResource, AuthorizedSystem, EnvironmentExplorer, PortableId
 from .public_research import PublicSourceReader
@@ -109,6 +109,7 @@ class RuntimeBindings:
     acceptance_catalog: AcceptanceCatalog = field(default_factory=dict)
     security_by_format: Mapping[SoftwareFormat, tuple[SecurityControlId, ...]] = field(default_factory=dict)
     design_coverage: DesignCoverage | None = None
+    build_timeout_seconds: Timeout = 600
 
     def __post_init__(self):
         ports = ((self.model, "generate"), (self.search, "search"), (self.build, "build"), (self.test, "test"))
@@ -170,6 +171,7 @@ class RuntimeBindings:
             privacy=policy, environment=environment, source_reader=self.source_reader,
             inference_timeouts=self.inference_timeouts, acceptance_catalog=self.acceptance_catalog,
             require_security=True, security_by_format=self.security_by_format, design_coverage=self.design_coverage,
+            build_timeout_seconds=self.build_timeout_seconds,
         )
 
 

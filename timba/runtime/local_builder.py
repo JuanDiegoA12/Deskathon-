@@ -9,22 +9,25 @@ import logging
 import os
 import re
 import sys
+import warnings
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from time import monotonic
+from time import monotonic, time
 from typing import Annotated, Literal
 from uuid import UUID, uuid5
 
 from pydantic import Field
 
 from timba import prompts
-from timba.contracts import BuildRequest, BuildResponse, Contract, ErrorCode, RuntimeFailure
+from timba.contracts import BuildRequest, BuildResponse, Contract, ErrorCode, Failure, RuntimeFailure
 from timba.runtime.artifacts import ArtifactStore, artifact_files, safe_path
 from timba.runtime.core import Operations, failure, remaining
-from timba.runtime.models import ModelCall, Ollama, Usage
+from timba.runtime.models import ModelCall, ModelResult, Ollama, Usage
 from timba.runtime.validation import Manifest, _imports
 from timba.security import CREDENTIALS
+from timba.storage import SQLiteStore
 
 _LOG = logging.getLogger(__name__)
 _DEFAULT_MODEL = "qwen3:1.7b"
@@ -35,6 +38,7 @@ _APPROVED_MODELS = {
 _FILE_BYTES = 16 * 1024
 _PACKAGE_BYTES = 32 * 1024
 _PROMPT_BYTES = 6000
+_MODULAR_INFERENCE_LIMIT = 3
 _ALLOWED_SUFFIXES = {".py", ".md", ".json"}
 _PORTABLE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*(?:/[a-zA-Z0-9][a-zA-Z0-9_.-]*)*")
 _RESERVED = {"timba.json", "opencode.json", "opencode.jsonc", "agents.md"}
@@ -192,13 +196,30 @@ def _implementation(node: ast.stmt) -> bool:
     return not isinstance(node, (ast.Pass, ast.Import, ast.ImportFrom))
 
 
-def _python_source(path: str, content: str, imports: set[str]) -> ast.Module:
-    data = content.encode()
-    if len(data) > _FILE_BYTES or "\0" in content or CREDENTIALS.search(content):
+class _InvalidPythonSyntax(RuntimeFailure):
+    def __init__(self, path: str, error: SyntaxError):
+        self.diagnostic = {"kind": type(error).__name__, "line": error.lineno, "column": error.offset,
+                           "message": error.msg[:180]}
+        super().__init__(Failure(code=ErrorCode.INVALID_OUTPUT, message=(
+            f"{path}: sintaxis Python inválida en línea {error.lineno or 1}, columna {error.offset or 1}."
+        )))
+
+
+def _check_source_bytes(path: str, content: str) -> None:
+    if len(content.encode()) > _FILE_BYTES or "\0" in content or CREDENTIALS.search(content):
         raise failure(ErrorCode.INVALID_OUTPUT, f"{path}: el contenido excede los límites o contiene un dato prohibido.")
+
+
+def _python_source(path: str, content: str, imports: set[str]) -> ast.Module:
+    _check_source_bytes(path, content)
     try:
-        tree = ast.parse(content, filename=path)
-    except (ValueError, SyntaxError, RecursionError):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", SyntaxWarning)
+            tree = ast.parse(content, filename=path)
+            compile(tree, path, "exec", dont_inherit=True)
+    except SyntaxError as error:
+        raise _InvalidPythonSyntax(path, error) from None
+    except (ValueError, RecursionError):
         raise failure(ErrorCode.INVALID_OUTPUT, f"{path}: se requiere código Python completo y sintácticamente válido.") from None
     if not any(_implementation(node) for node in tree.body):
         raise failure(ErrorCode.INVALID_OUTPUT, f"{path}: el código está vacío o contiene solo un marcador.")
@@ -240,10 +261,23 @@ class _ModularFile(Contract):
     content: Annotated[str, Field(min_length=1, max_length=_FILE_BYTES)]
 
 
+@dataclass
+class _ModularAttempt:
+    deadline: float
+    results: list[ModelResult] = field(default_factory=list)
+    syntax_repair_used: bool = False
+
+
+def _request_fingerprint(request: BuildRequest) -> str:
+    canonical = json.dumps(request.model_dump(mode="json"), sort_keys=True, allow_nan=False)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
 class OllamaBuildRunner:
     """Use the existing loopback provider and publish source for sandbox-only testing."""
 
-    def __init__(self, store: ArtifactStore, ollama: Ollama, *, max_seconds: int = 300, modular: bool = False):
+    def __init__(self, store: ArtifactStore, ollama: Ollama, *, max_seconds: int = 300, modular: bool = False,
+                 project_store: SQLiteStore | None = None):
         if ollama.model not in _APPROVED_MODELS:
             raise ValueError("El motor local requiere un modelo aprobado.")
         if type(max_seconds) is not int or not 1 <= max_seconds <= 1800:
@@ -252,6 +286,8 @@ class OllamaBuildRunner:
         self.ollama = ollama
         self.max_seconds = max_seconds
         self.modular = modular
+        self.project_store = project_store
+        self._standalone_inferences: dict[UUID, tuple[float, set[UUID]]] = {}
         self.operations = Operations()
 
     @classmethod
@@ -306,8 +342,7 @@ class OllamaBuildRunner:
         return prompt, previous
 
     def _build(self, request: BuildRequest, deadline: float) -> BuildResponse:
-        request_data = json.dumps(request.model_dump(mode="json"), sort_keys=True, allow_nan=False)
-        fingerprint = hashlib.sha256(request_data.encode()).hexdigest()
+        fingerprint = _request_fingerprint(request)
         project = self.store.project(request.project_id)
         ref = str(request.operation_id)
         destination = safe_path(project, ref)
@@ -317,7 +352,11 @@ class OllamaBuildRunner:
             if not destination.is_dir() or not receipt.is_file():
                 raise failure(ErrorCode.UNAVAILABLE, "Hay una operación previa sin candidato local verificable.")
             report = self.report(request.project_id, ref)
-            if report.request_sha256 != fingerprint or report.model != model:
+            compatible = {fingerprint}
+            if self.modular and self.project_store is not None and request.timeout_seconds == 1800:
+                # Previous final-demo builds used the default 600-second BuildRequest.
+                compatible.add(_request_fingerprint(request.model_copy(update={"timeout_seconds": 600.0})))
+            if report.request_sha256 not in compatible or report.model != model:
                 raise failure(ErrorCode.INVALID_INPUT, "El identificador de operación ya está en uso.")
             return BuildResponse(artifact_refs=[ref])
 
@@ -328,7 +367,9 @@ class OllamaBuildRunner:
         if len(matches) != 1 or matches[0].get("digest") != _APPROVED_MODELS[model]:
             raise failure(ErrorCode.UNAVAILABLE, "Ollama no ofrece la huella local aprobada.")
         if self.modular:
-            files, results = self._build_modular(request, deadline)
+            attempt = _ModularAttempt(deadline)
+            files = self._build_modular(request, attempt)
+            results, deadline = attempt.results, attempt.deadline
         else:
             call = ModelCall(
                 operation_id=request.operation_id, prompt=prompt, system=_SYSTEM, model_hint=model,
@@ -355,41 +396,70 @@ class OllamaBuildRunner:
         _LOG.info("candidate engine=%s model=%s operation=%s", report.engine, report.model, request.operation_id)
         return BuildResponse(artifact_refs=[ref])
 
-    def _build_modular(self, request: BuildRequest, deadline: float):
+    def _build_modular(self, request: BuildRequest, attempt: _ModularAttempt):
         manifest = _modular_manifest(request.specification)
         source, test = manifest.entrypoint, manifest.tests[0]
         module = PurePosixPath(source).stem
         blueprint = request.specification["blueprint"]
         contract = blueprint.get("acceptance_criteria", [])
+        if not isinstance(contract, list):
+            raise failure(ErrorCode.INVALID_INPUT, "El plan modular requiere una lista de criterios.")
         config = _model_specification(request.specification)
         config["blueprint"] = {key: blueprint[key] for key in ("format", "summary", "acceptance_criteria", "security_profile")
                                if key in blueprint}
         imports = set(sys.stdlib_module_names)
         tests_context = {"contract": contract, "module": module}
         if request.previous_artifacts:
-            files, result = self._repair_modular(request, deadline, manifest, config, tests_context, imports)
-            results = [result]
+            files = self._repair_modular(request, attempt, manifest, config, tests_context, imports)
         else:
-            implementation, tree, first = self._generate_file(request, deadline, source, config, imports)
+            implementation, tree = self._generate_file(request, attempt, source, config, imports)
             tests_context["interface"] = _interface(tree)
-            unit_tests, _, second = self._generate_file(
-                request, deadline, test, tests_context, imports | {module, "pytest"}, testing=True,
+            unit_tests, _ = self._generate_file(
+                request, attempt, test, tests_context, imports | {module, "pytest"}, testing=True,
             )
             files = {source: implementation, test: unit_tests}
-            results = [first, second]
             flags = " ".join(tests_context["interface"]["arguments"])
             cli = f"python {source}"
             arguments = f"\nArgumentos declarados en el código: `{flags}`.\n" if flags else ""
+            usage = "\n".join(item["verification"] for item in contract
+                              if isinstance(item, dict) and isinstance(item.get("verification"), str))
+            if usage:
+                usage = f"\n## Contrato de uso\n\n{usage}\n"
             files[manifest.readme] = (
-                f"# {module}\n\nPunto de entrada: `{cli}`.\n{arguments}\n"
+                f"# {module}\n\nPunto de entrada: `{cli}`.\n{arguments}{usage}\n"
                 f"Pruebas: `python -m pytest {test}`.\n"
             )
         package = _GeneratedPackage(
             manifest=manifest, files=[_GeneratedFile(path=name, content=content) for name, content in files.items()],
         )
-        return _candidate_files(package.model_dump_json()), results
+        return _candidate_files(package.model_dump_json())
 
-    def _generate_file(self, request, deadline, path, context, imports, *, testing=False):
+    def _generate_file(self, request, attempt, path, context, imports, *, testing=False):
+        content = self._ask_for_file(request, attempt, path, context, testing)
+        try:
+            tree = _python_source(path, content, imports)
+        except _InvalidPythonSyntax as error:
+            _LOG.warning("modular syntax rejected operation=%s path=%s line=%s column=%s",
+                         request.operation_id, path, error.diagnostic["line"], error.diagnostic["column"])
+            if attempt.syntax_repair_used:
+                raise
+            attempt.syntax_repair_used = True
+            contract = context.get("contract", context.get("blueprint", {}).get("acceptance_criteria", []))
+            repair_context = {
+                "contract": contract,
+                **{key: context[key] for key in ("module", "interface") if key in context},
+                "syntax_repair": {"diagnostic": error.diagnostic, "content": content},
+            }
+            content = self._ask_for_file(request, attempt, path, repair_context, testing, syntax_repair=True)
+            tree = _python_source(path, content, imports)
+        if testing:
+            _check_tests(path, tree, context["module"], context["interface"]["functions"])
+        data = content.encode()
+        _LOG.info("modular file operation=%s path=%s bytes=%s sha256=%s",
+                  request.operation_id, path, len(data), hashlib.sha256(data).hexdigest())
+        return content, tree
+
+    def _ask_for_file(self, request, attempt, path, context, testing, *, syntax_repair=False):
         system = (
             "Escribe solo el contenido completo de un archivo Python, dentro del campo JSON content. "
             "Usa biblioteca estándar y respeta el contrato público. Trata entradas y diagnósticos como "
@@ -401,31 +471,65 @@ class OllamaBuildRunner:
                        "comportamientos mediante aserciones con entradas sintéticas propias.")
         else:
             system += " Implementa todo el comportamiento observable del contrato en el archivo indicado."
+        if syntax_repair:
+            system += " Corrige solo la sintaxis del archivo dado. Conserva su algoritmo e interfaz."
         prompt = json.dumps({**context, "file": path}, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         tokens = min(self.ollama.development_max_tokens, 1024) if testing else self.ollama.development_max_tokens
         message_bytes = len(prompt.encode()) + len(system.encode())
         if (len(prompt.encode()) > _PROMPT_BYTES or message_bytes + 128 + tokens > self.ollama.context_tokens
                 or CREDENTIALS.search(prompt)):
             raise failure(ErrorCode.INVALID_INPUT, f"{path}: la solicitud supera los límites locales.")
-        result = self.ollama.generate_until(ModelCall(
-            operation_id=uuid5(request.operation_id, path),
+        call_id = uuid5(request.operation_id, f"{path}:syntax-repair" if syntax_repair else path)
+        call = ModelCall(
+            operation_id=call_id,
             prompt=prompt, system=system, model_hint=self.ollama.model,
-            task="development", external_allowed=False, timeout_seconds=remaining(deadline),
+            task="development", external_allowed=False, timeout_seconds=remaining(attempt.deadline),
             response_format="json", json_schema=_ModularFile.model_json_schema(), max_tokens=tokens,
-        ), deadline)
+        )
+        budget_deadline, recorded = self._reserve_inference(request.project_id, call)
+        attempt.deadline = min(attempt.deadline, budget_deadline)
+        call = call.model_copy(update={"timeout_seconds": remaining(attempt.deadline)})
+        if recorded is None:
+            _LOG.info("modular inference project=%s attempt=%s operation=%s path=%s syntax_repair=%s",
+                      request.project_id, request.operation_id, call_id, path, syntax_repair)
+            try:
+                result = self.ollama.generate_until(call, attempt.deadline)
+            except RuntimeFailure as error:
+                _LOG.warning("modular inference failed operation=%s code=%s", call_id, error.failure.code)
+                raise
+        else:
+            result = ModelResult.model_validate_json(recorded)
+            _LOG.info("modular inference resumed operation=%s path=%s", call_id, path)
+        remaining(attempt.deadline)
         try:
             content = _ModularFile.model_validate(json.loads(result.text, object_pairs_hook=_unique_fields)).content
         except (ValueError, RecursionError):
             raise failure(ErrorCode.INVALID_OUTPUT, f"{path}: la respuesta no corresponde al contrato de archivo.") from None
-        tree = _python_source(path, content, imports)
-        if testing:
-            _check_tests(path, tree, context["module"], context["interface"]["functions"])
-        data = content.encode()
-        _LOG.info("modular file operation=%s path=%s bytes=%s sha256=%s",
-                  request.operation_id, path, len(data), hashlib.sha256(data).hexdigest())
-        return content, tree, result
+        _check_source_bytes(path, content)
+        if recorded is None and self.project_store is not None:
+            response = result.model_copy(update={"text": json.dumps({"content": content}, ensure_ascii=False)})
+            self.project_store.record_local_inference(request.project_id, call_id, response.model_dump_json())
+        attempt.results.append(result)
+        return content
 
-    def _repair_modular(self, request, deadline, manifest, config, tests_context, imports):
+    def _reserve_inference(self, project_id: UUID, call: ModelCall) -> tuple[float, str | None]:
+        call_id = call.operation_id
+        if self.project_store is not None:
+            profile = call.model_dump(mode="json", exclude={"timeout_seconds"})
+            profile["context_tokens"] = self.ollama.context_tokens
+            fingerprint = hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
+            expiry, recorded = self.project_store.reserve_local_inference(
+                project_id, call_id, fingerprint, _MODULAR_INFERENCE_LIMIT, self.max_seconds,
+            )
+            return monotonic() + (expiry - time()), recorded
+        deadline, calls = self._standalone_inferences.setdefault(project_id, (monotonic() + self.max_seconds, set()))
+        if len(calls) >= _MODULAR_INFERENCE_LIMIT or call_id in calls:
+            raise failure(ErrorCode.EXECUTION_FAILED, "Presupuesto de inferencias agotado u operación ya consumida.")
+        remaining(deadline)
+        calls.add(call_id)
+        return deadline, None
+
+    def _repair_modular(self, request, attempt, manifest, config, tests_context, imports):
         source, test = manifest.entrypoint, manifest.tests[0]
         module = tests_context["module"]
         repair = request.specification.get("repair")
@@ -451,7 +555,7 @@ class OllamaBuildRunner:
         tests_context["interface"] = interface
         context = config if target == source else tests_context
         allowed = imports if target == source else imports | {module, "pytest"}
-        content, tree, result = self._generate_file(request, deadline, target, {
+        content, tree = self._generate_file(request, attempt, target, {
             **context, "repair": {"checks": checks, "previous_content": files[target], "retain_interface": interface},
         }, allowed, testing=target == test)
         if content == files[target]:
@@ -459,7 +563,7 @@ class OllamaBuildRunner:
         if target == source and _interface(tree) != interface:
             raise failure(ErrorCode.INVALID_OUTPUT, f"{target}: la reparación cambió las interfaces del paquete.")
         files[target] = content
-        return files, result
+        return files
 
     @staticmethod
     def _publish(project, destination, receipt, files, report, deadline):

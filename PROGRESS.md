@@ -1,5 +1,12 @@
 # Progreso
 
+## Fase 6 · CSV_DUPLICADOS y reparación sintáctica
+
+- La demo selecciona exclusivamente `CSV_DUPLICADOS`. El operador controla 11 sondas sintéticas con observaciones de proceso y resultados explícitos. El plan M11 conserva sus entradas y oráculos en SQLite. El Desarrollador solo recibe el contrato público. ATS conserva su propio catálogo y sus archivos.
+- El constructor modular puede pedir una sola corrección sintáctica del archivo rechazado por intento. Analiza Python sin ejecutarlo, usa el mismo modelo y valida la nueva respuesta antes de ensamblar. La base privada contabiliza hasta tres inferencias por proyecto, incluso fallos, dentro de 1800 s acumulados y con los límites de tokens vigentes. Una respuesta recuperable se vuelve a validar al reanudar. Las llamadas sin respuesta recuperable siguen consumidas.
+- Pasaron 461 pruebas Python y dos de Node. Quedaron tres integraciones reales optativas sin ejecutar. La revisión independiente reprodujo problemas de reanudación ya cubiertos por regresión y señaló dos casos CSV que se añadieron al catálogo. Se comprobó la sintaxis del guion de Fedora.
+- Juan ejecutará el [procedimiento de Fedora](docs/DEMO.md#arranque-en-fedora) con la infraestructura existente. Quedan pendientes el preflight en su equipo, la generación de extremo a extremo, la validación real del candidato y su ZIP. La fase 6 parte de `b55f5e5` y queda lista localmente para solicitar publicación en `feature/matu-core`.
+
 ## Fase 5G · Generación ATS modular detenida en el archivo principal
 
 - El constructor local distingue los archivos que solicita al modelo del manifiesto reservado. La modalidad modular explícita obtiene un plan del Blueprint, pide un archivo por inferencia y usa los mecanismos existentes para ensamblar y validar el paquete.
@@ -84,7 +91,7 @@
 - **M11.** Credenciales individuales revocables, propiedad y aislamiento de expedientes, migración explícita, planes por proyecto fijados en SQLite, registro de observaciones por tecnología y normalización de escáneres. Los adapters reales siguen en la infraestructura de Juan. Se conservaron M10, ATS, los cinco agentes, el constructor modular y Deska.
 - **Ejecución real.** La última evidencia publicada de la fase 5G muestra un rechazo por sintaxis antes del Verificador. La rama consultada aún carecía del contrato y sondas `CSV_DUPLICADOS`. El host de Matu carece de Docker rootless, Ollama y SearXNG activos. No se inició una demostración adicional ni se produjo ZIP real. La [composición y el procedimiento](docs/DEMO.md#primera-demostración-integrada) están preparados para que Juan habilite el catálogo y coordine un único proyecto.
 - **Verificación final.** 451 pruebas Python aprobadas y tres omitidas (Ollama, Docker rootless y candidato local de suma). Dos pruebas Node aprobadas. Las pruebas cubren aislamiento por usuario, descargas, planes CLI distintos, ATS, observaciones por formato y escáneres. Una sonda de control comprobó que `CSV_DUPLICADOS` se puede seleccionar sin exigir `ATS_RECONCILIACION`. El catálogo real de Juan queda pendiente. La política de escaneo queda fijada con el plan.
-- **Publicación.** Commit de integración local. Push normal a `feature/matu-core` pendiente de autorización. [Referencias, controles y límites](docs/SECURITY.md#controles-m11-y-procedencia).
+- **Publicación.** La integración `b55f5e5` se publicó en `feature/matu-core` mediante avance rápido. GitHub confirmó a `mateocumbe-jpg` como autor y committer. [Referencias, controles y límites](docs/SECURITY.md#controles-m11-y-procedencia).
 
 ## M10 · Defensa en profundidad
 

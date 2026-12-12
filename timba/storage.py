@@ -12,10 +12,11 @@ from copy import copy
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from time import time
 from uuid import UUID, uuid4
 
 from .contracts import (
-    ErrorCode, Failure, JsonData, ProjectEvent, ProjectState, Stage, TERMINAL_STAGES,
+    ErrorCode, Failure, JsonData, ProjectEvent, ProjectState, RuntimeFailure, Stage, TERMINAL_STAGES,
 )
 from .identity import Actor, IdentityDenied, IssuedCredential, Role, credential_verifier, identity_name, issue_credential
 
@@ -87,6 +88,14 @@ class SQLiteStore:
                 CREATE TABLE IF NOT EXISTS execution_requests (
                     project_id TEXT PRIMARY KEY REFERENCES projects(id),
                     settings TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS local_build_inferences (
+                    project_id TEXT NOT NULL REFERENCES projects(id),
+                    operation_id TEXT NOT NULL,
+                    expires_at REAL NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    result TEXT,
+                    PRIMARY KEY (project_id, operation_id)
                 );
             """)
         self._migrate_identity()
@@ -358,6 +367,57 @@ class SQLiteStore:
             if frozen is None:
                 raise ProjectConflict("No se pudo fijar el plan de aceptación.")
             return frozen
+
+    def reserve_local_inference(
+        self, project_id: UUID, operation_id: UUID, fingerprint: str, limit: int, seconds: int,
+    ) -> tuple[float, str | None]:
+        """Debit one call before inference, including calls interrupted by a process restart."""
+        with self._write() as db:
+            state = self._get(db, project_id)
+            if state.stage == Stage.CANCELLED:
+                raise RuntimeFailure(Failure(code=ErrorCode.CANCELLED, message="Construcción cancelada."))
+            if state.stage not in (Stage.BUILDING, Stage.REPAIRING):
+                raise RuntimeFailure(Failure(code=ErrorCode.INVALID_INPUT, message="Construcción no autorizada."))
+            previous = db.execute(
+                "SELECT operation_id, expires_at, fingerprint, result FROM local_build_inferences WHERE project_id = ?",
+                (str(project_id),),
+            ).fetchall()
+            now = time()
+            expiry = min((row[1] for row in previous), default=now + seconds)
+            if expiry <= now:
+                raise RuntimeFailure(Failure(code=ErrorCode.TIMEOUT, message="Plazo global de construcción agotado."))
+            for recorded_id, _, recorded_fingerprint, result in previous:
+                if recorded_id != str(operation_id):
+                    continue
+                if recorded_fingerprint != fingerprint:
+                    raise RuntimeFailure(Failure(code=ErrorCode.INVALID_INPUT, message="El paso local cambió al reanudar."))
+                if result is None:
+                    raise RuntimeFailure(Failure(
+                        code=ErrorCode.EXECUTION_FAILED, message="Operación ya consumida sin una respuesta recuperable.",
+                    ))
+                return expiry, result
+            if len(previous) >= limit:
+                raise RuntimeFailure(Failure(
+                    code=ErrorCode.EXECUTION_FAILED, message="Presupuesto de inferencias agotado.",
+                ))
+            db.execute(
+                "INSERT INTO local_build_inferences (project_id, operation_id, expires_at, fingerprint) VALUES (?, ?, ?, ?)",
+                (str(project_id), str(operation_id), expiry, fingerprint),
+            )
+            return expiry, None
+
+    def record_local_inference(self, project_id: UUID, operation_id: UUID, result: str) -> None:
+        with self._write() as db:
+            state = self._get(db, project_id)
+            if state.stage == Stage.CANCELLED:
+                raise RuntimeFailure(Failure(code=ErrorCode.CANCELLED, message="Construcción cancelada."))
+            update = db.execute(
+                """UPDATE local_build_inferences SET result = ?
+                   WHERE project_id = ? AND operation_id = ? AND result IS NULL""",
+                (result, str(project_id), str(operation_id)),
+            )
+            if update.rowcount != 1:
+                raise ProjectConflict("La respuesta local no corresponde a una inferencia reservada.")
 
     def audit_download(self, project_id: UUID) -> None:
         if self.actor is not None:

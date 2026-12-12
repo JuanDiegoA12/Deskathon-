@@ -55,9 +55,12 @@ def create_runtime() -> RuntimeBindings:
         environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434"),
         "qwen2.5-coder:3b", context_tokens=8192, development_max_tokens=2048,
     )
-    runner = OllamaBuildRunner(original.store, coder, modular=True, max_seconds=1800)
+    runner = OllamaBuildRunner(
+        original.store, coder, modular=True, max_seconds=1800, project_store=original.project_store,
+    )
     return replace(
         base, build=replace(base.build, runner=_PlanBoundRunner(runner, verifier), validator=verifier),
         test=verifier, acceptance_catalog=verifier.acceptance_catalog(),
         security_by_format=verifier.security_by_format(), design_coverage=verifier.coverage_issues,
+        build_timeout_seconds=runner.max_seconds,
     )
