@@ -45,3 +45,25 @@ La huella cubre el ZIP exacto ofrecido. Reproducir el ZIP con otro compresor pue
 - El despliegue empresarial requiere una arquitectura de acceso separada con identidad individual y TLS, controles por proyecto y recurso, auditoría central sin secretos, límites de servicio, respaldos y reglas de egress. El perfil local se mantiene aislado de ese uso.
 
 Criterios consultados para priorizar la investigación y la evidencia. [OWASP Top 10 2025](https://top10.owasp.org/2025/) · [ASVS](https://owasp.org/projects/ASVS) · [OWASP Agentic Applications 2026](https://genai.owasp.org/top-10-for-agentic-applications-2026/) · [OWASP GenAI](https://genai.owasp.org/) · [OWASP API Security](https://owasp.org/www-project-api-security/) · [OWASP Cheat Sheets](https://cheatsheetseries.owasp.org/) · [NIST SSDF SP 800-218](https://csrc.nist.gov/pubs/sp/800/218/final).
+
+## Controles M11 y procedencia
+
+Se aplicaron los procedimientos de inventario de rutas, comprobación de autorización por objeto, límites de confianza de agentes, revisión de dependencias y redacción de resultados. La matriz M11 se verifica con identidades cruzadas, planes inmutables, observaciones vinculadas al candidato y resultados de escáneres sanitizados. El catálogo de `security_control_catalog()` identifica fuentes, mecanismos, evidencia y límites. Los controles adicionales corresponden a las exposiciones y operaciones autorizadas por el operador.
+
+| Fuente fijada | Licencia y aplicación |
+| --- | --- |
+| [OWASP Secure Agent Playbook · 65d4efd](https://github.com/OWASP/secure-agent-playbook/tree/65d4efd2cd0b081d52101e9708792b944e4ddebb) | CC BY 4.0. Procedimientos `api-security-review`, `agent-security-audit`, `code-review-security`, `sca-audit` y `secrets-scan`. Adaptación atribuida en la skill de Timba. |
+| [OWASP ASVS 5.0.0 · 5cf9b03](https://github.com/OWASP/ASVS/tree/5cf9b032440be53ce345ab3c130fda46ba1ce7a2/5.0/en) | CC BY-SA 4.0. V2, V4, V7 y V8 para validación, API, sesiones y autorización. Se aplican criterios propios de prueba en Timba. |
+| [OWASP AISVS 1.01 · 3ae3af4](https://github.com/OWASP/AISVS/tree/3ae3af45c363467b8ad823ef79219236e67ca22f/1.01/en) | CC BY-SA 4.0. C09 para presupuestos, autorización y aislamiento de herramientas. Se verifican plan, operación y artefacto. |
+| [Semgrep Rules · 8eb1ac1](https://github.com/semgrep/semgrep-rules/tree/8eb1ac1eaf0926a8b0434a68552f74edcda40db4) | Semgrep Rules License v1.0. Se consultó la severidad ERROR de `gosql-sqli` y el inventario de reglas de Python. El normalizador trata ERROR como alto. |
+| [Bandit · cc4f8e8](https://github.com/PyCQA/bandit/tree/cc4f8e86a50b6c9b7ca45d94125830e2d8432633) | Apache-2.0. Informe JSON de resultados y errores, con ID, severidad y ubicación. |
+| [pip-audit · 864264b](https://github.com/pypa/pip-audit/tree/864264baeb9a9e30115a0f2838fe4769cf5a0840) | Apache-2.0. Informe JSON por dependencia y vulnerabilidad. Dependencias omitidas dejan la auditoría incompleta. |
+| [Gitleaks · 5f6ec56](https://github.com/gitleaks/gitleaks/tree/5f6ec56cfa6f8c67648d863582c7ae2f206d5c1c) | MIT. Normaliza ID y ubicación, sin conservar muestras del secreto ni líneas originales. |
+
+Los cuatro escáneres no estaban disponibles en el equipo de Matu. Los informes probados son fixtures con formato de proveedor. Juan debe suministrar adaptadores que ejecuten las herramientas en destinos autorizados, aseguren el plazo físico, controlen las consultas de dependencias y registren la versión efectiva. El núcleo registra `passed`, `failed`, `not_run` o `not_applicable`. Los procedimientos se aplicaron como guía de trabajo, sin incorporar ejecutables o reglas de terceros.
+
+### Perfil multiusuario local
+
+Usa una base privada, dedicada, y autentica cada cuenta mediante credencial individual. El servicio almacena verificadores SHA-256 de tokens aleatorios de alta entropía. La gestión se realiza desde la CLI del operador del sistema. Guarda cada token al emitirlo y mantén su transmisión fuera de logs, URL e historial. Cambia de acceso o recarga el navegador al terminar. Un administrador gestiona identidades; su acceso a proyectos sigue separado por propietario. La administración del archivo SQLite en el sistema operativo permanece como frontera de confianza.
+
+Los proyectos históricos quedan en cuarentena hasta que se les asigna un propietario. Para operar en red o integrar ERP y Deska en multiusuario se requiere una autorización específica y un diseño de identidad compatible de Juan. Loopback sigue siendo el perfil soportado.

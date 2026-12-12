@@ -2,6 +2,46 @@
 
 Muestra una conciliación con dos listados sintéticos inspirados en el Anexo Transaccional Simplificado (ATS). El ejercicio cubre el cruce contable y su exportación. Una operación tributaria real requiere revisar sus reglas, fuentes y formatos con especialistas. [Casos y oráculo de aceptación](aceptacion-ats.md)
 
+## Primera demostración integrada
+
+El objetivo prioritario es `CSV_DUPLICADOS`, con proyecto nuevo y el [contrato de aceptación](../CONTRACTS.md#identidad-planes-y-observaciones-m11). En la revisión `1eea6be` de Juan todavía no se publicó la fábrica de sondas de esa fase. El ensayo 5G anterior rechazó `app.py` por sintaxis y terminó antes del Verificador. Los ensayos históricos se conservan como evidencia.
+
+En el equipo de Juan, abre el checkout del commit de integración y activa su entorno Python existente. Configura un archivo SQLite privado y nuevo en `TIMBA_DB`, un directorio privado existente en `TIMBA_M05_ARTIFACT_ROOT`, el SHA-256 de la imagen aprobada en `TIMBA_M05_DOCKER_IMAGE`, el token local en `TIMBA_API_TOKEN` y temas públicos autorizados en `TIMBA_M05_PUBLIC_TOPICS`. La imagen debe tener Python y Pytest. Configura `TIMBA_FINAL_PROBES_FACTORY` con el `modulo:funcion` real de Juan que devuelva únicamente el catálogo de `CSV_DUPLICADOS`. La comprobación controlada de selección usa un marcador sintético y conserva ATS como catálogo separado.
+
+```bash
+(
+  set -eu
+  : "${TIMBA_FINAL_PROBES_FACTORY:?Configura el proveedor de sondas CSV_DUPLICADOS de Juan}"
+  : "${TIMBA_API_TOKEN:?Configura el token local}"
+  : "${TIMBA_DB:?Configura la base privada de la demostración}"
+  : "${TIMBA_M05_ARTIFACT_ROOT:?Configura el directorio privado de artefactos}"
+  : "${TIMBA_M05_DOCKER_IMAGE:?Configura la imagen de validación aprobada}"
+  : "${TIMBA_M05_PUBLIC_TOPICS:?Configura el catálogo de temas públicos}"
+  export TIMBA_FINAL_PROBES_FACTORY TIMBA_API_TOKEN TIMBA_DB
+  export TIMBA_M05_ARTIFACT_ROOT TIMBA_M05_DOCKER_IMAGE TIMBA_M05_PUBLIC_TOPICS
+  export FREE_ONLY=true MAX_COST_USD=0 TIMBA_PROFILE=local
+  export TIMBA_DOCKER_CONTEXT="${TIMBA_DOCKER_CONTEXT:-rootless}"
+  export OLLAMA_BASE_URL="${OLLAMA_BASE_URL:-http://127.0.0.1:11434}"
+  export TIMBA_M05_SEARCH_ENDPOINT="${TIMBA_M05_SEARCH_ENDPOINT:-http://127.0.0.1:8888/search}"
+  export TIMBA_M05_SEARCH_LOOPBACK=true
+  export TIMBA_M05_LOCAL_RUNTIME_ID=demo-csv-duplicados
+  export TIMBA_RUNTIME_FACTORY=timba.final_demo:create_runtime
+  python -m uvicorn timba.runtime.deployment:create_app --factory --host 127.0.0.1 --no-proxy-headers --limit-concurrency 16
+)
+```
+
+La fábrica comprueba Ollama, SearXNG y Docker al cargar. Para verificar el sandbox sin lanzar una inferencia adicional:
+
+```bash
+TIMBA_TEST_DOCKER_IMAGE="$TIMBA_M05_DOCKER_IMAGE" \
+  python -m pytest -q tests/test_juan_runtime_integration.py -k rootless_docker
+```
+
+1. Abre Timba, autentícate y confirma que el motor está disponible. Presenta la solicitud CSV publicada por Juan sin incluir los datos de las sondas. Solicita una CLI Python, archivos `app.py`, `tests/test_app.py` y README, y manifiesto producido por Timba.
+2. Conserva el UUID y los eventos. Comprueba análisis, investigación, diseño y formato `cli`, y que el criterio seleccionado sea `CSV_DUPLICADOS`. El catálogo ATS sigue disponible como perfil separado.
+3. La composición activa el constructor modular de Juan. Si la primera respuesta de un archivo es inválida, registra ruta, diagnóstico, tiempo e inferencia. La validación sintáctica y la reparación de candidatos ya publicados existen. Para una reparación previa a publicación, Juan debe conservar un contador único de inferencias y plazo, pedir solo el archivo rechazado y rechazar de nuevo si el resultado sigue inválido.
+4. Exige que la validación técnica y las sondas se ejecuten en Docker rootless, que aprueben los controles aplicables y que el ZIP entregado coincida con su huella. Guarda resultados por criterio, modelo, tiempos, consumo, código y huella. Exporta a Deska solo un resultado real mediante el contrato de Juan.
+
 ## Estado y preparación
 
 La ejecución integral está pendiente. En la comprobación de M08, la rama de Juan seguía en `c565708`, los servicios en `127.0.0.1:8000`, `:11434` y `:8888` no respondieron, Docker y OpenCode no estaban disponibles y faltaba `TIMBA_M05_DEPLOYMENT`. El núcleo y la descarga HTTP tienen evidencia con entradas controladas. La prueba histórica de Ollama cubrió inferencia estructurada con datos sintéticos. La aceptación real del ATS, su ZIP y el recorrido en Deska y MCP siguen pendientes. [Progreso y evidencia](../PROGRESS.md) · [Avance de Juan](../JUAN_PROGRESS.md)

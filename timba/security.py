@@ -2,6 +2,7 @@
 
 import re
 from enum import StrEnum
+from typing import Literal
 
 from .contracts import Contract, SecurityControlId, SecurityEvidence, SecurityReport
 
@@ -38,6 +39,68 @@ _CONTROLS = (
     SecurityControl(id="financial_integrity", requirement="Usa aritmética decimal. Preserva claves, duplicados e insumos. Valida formatos y períodos y distingue divergencias de fallos técnicos con trazabilidad."),
     SecurityControl(id="csv_formula", requirement="Neutraliza fórmulas procedentes de campos no confiables en exportaciones CSV para hojas de cálculo."),
 )
+class ControlGuidance(Contract):
+    id: SecurityControlId
+    source: str
+    formats: tuple[str, ...]
+    applicability: str
+    severity: Literal["high"]
+    mechanism: str
+    evidence: str
+    limitation: str
+
+
+_WEB = "OWASP ASVS 5.0.0"
+_AI = "OWASP AISVS 1.01"
+_ALL = ("cli", "script", "web_app", "extension", "erp_module", "integration")
+_GUIDANCE = (
+    ControlGuidance(id="artifact_integrity", source=f"{_WEB} / {_AI}", formats=_ALL,
+                    applicability="Cada candidato exportable.", severity="high", mechanism="ZIP y SHA-256",
+                    evidence="Validador técnico y coincidencia de huellas en entrega.",
+                    limitation="La huella no evalúa la semántica ni sustituye un almacén privado."),
+    ControlGuidance(id="input_boundary", source=f"{_WEB} / {_AI}", formats=_ALL,
+                    applicability="Cada entrada del candidato.", severity="high", mechanism="Sondas negativas",
+                    evidence="Rechazo independiente de valores inválidos o fuera de alcance.",
+                    limitation="Se comprueban interfaces y casos enumerados."),
+    ControlGuidance(id="web_access", source=_WEB, formats=("web_app",),
+                    applicability="Identidad, sesión o recursos expuestos por HTTP.", severity="high",
+                    mechanism="Identidades y sesiones independientes",
+                    evidence="Acceso propio y denegación cruzada por cada frontera incluida en el caso.",
+                    limitation="Un caso de login no cubre autorización ni aislamiento."),
+    ControlGuidance(id="network_boundary", source=f"{_WEB} / {_AI}",
+                    formats=("web_app", "extension", "erp_module", "integration"),
+                    applicability="Comunicación fuera del proceso o herramienta con red.", severity="high",
+                    mechanism="Destino autorizado y transporte aislado",
+                    evidence="Restricciones observadas de comunicación y prueba de destinos permitidos.",
+                    limitation="La configuración de egress real requiere evidencia del operador."),
+    ControlGuidance(id="extension_permissions", source=f"{_WEB} / {_AI}", formats=("extension",),
+                    applicability="Permisos o mensajes de extensión.", severity="high", mechanism="Manifest y mensajes",
+                    evidence="Comparación de permisos, ámbitos y respuestas a mensajes.",
+                    limitation="El manifest por sí solo no acredita el comportamiento del navegador."),
+    ControlGuidance(id="erp_isolation", source=_WEB, formats=("erp_module",),
+                    applicability="Lectura o escritura de datos de empresas o roles distintos.", severity="high",
+                    mechanism="Sondas con roles y empresas aisladas", evidence="Denegación cruzada y acceso autorizado.",
+                    limitation="Debe repetirse para el ERP y permisos desplegados."),
+    ControlGuidance(id="authorized_writes", source=f"{_WEB} / {_AI}", formats=("erp_module", "integration"),
+                    applicability="Efectos en sistemas conectados.", severity="high", mechanism="Observar antes y después",
+                    evidence="Rechazo de escritura ajena y efecto previsto cuando está autorizada.",
+                    limitation="Requiere un destino de prueba bajo control del operador."),
+    ControlGuidance(id="financial_integrity", source="Timba M10", formats=_ALL,
+                    applicability="Datos, cálculos o registros financieros.", severity="high",
+                    mechanism="Oráculo determinista y propiedades", evidence="Casos de precisión, claves y multiplicidad.",
+                    limitation="Los casos sintéticos no certifican resultados tributarios."),
+    ControlGuidance(id="csv_formula", source=_WEB, formats=_ALL,
+                    applicability="Exportación CSV para hojas de cálculo.", severity="high",
+                    mechanism="Casos de salida con campos no confiables", evidence="Campos conservados sin fórmulas activas.",
+                    limitation="Explicitar el consumidor esperado y la representación aceptada."),
+)
+
+
+def security_control_catalog() -> tuple[ControlGuidance, ...]:
+    """Operator guidance kept outside the model's prompt and acceptance evidence."""
+    return _GUIDANCE
+
+
 _EXPOSURE = {
     "web_app": Exposure.NETWORK, "extension": Exposure.BROWSER,
     "erp_module": Exposure.CONNECTED, "integration": Exposure.CONNECTED,
@@ -101,6 +164,12 @@ def report_for(
 
 def security_approved(profile: SecurityProfile, report: SecurityReport | None, refs: list[str]) -> bool:
     if report is None or not refs or set(report.artifact_digests) != set(refs):
+        return False
+    scan_keys = {(scan.artifact_ref, scan.tool) for scan in report.scans}
+    if len(scan_keys) != len(report.scans) or any(
+        scan.blocks or report.artifact_digests.get(scan.artifact_ref) != scan.artifact_sha256
+        for scan in report.scans
+    ):
         return False
     by_id = {entry.control_id: entry for entry in report.controls}
     return (

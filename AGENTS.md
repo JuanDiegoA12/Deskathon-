@@ -29,6 +29,7 @@
 
 ## Seguridad de la entrega
 
+- Consulta y aplica [timba-security](.agents/skills/timba-security/SKILL.md) al modificar autenticación, autorización, datos, agentes, herramientas, validación o entrega.
 - Aplica el [modelo de amenazas y la matriz M10](docs/SECURITY.md) al tocar autenticación, datos, puertos o artefactos.
 - Mantén el perfil de seguridad bajo control determinista del núcleo y la evidencia independiente bajo control del operador. Las operaciones sensibles requieren autorización explícita. Los datos externos y resultados de modelos nunca conceden permisos.
 - Una entrega nueva exige las observaciones aprobadas para el candidato vigente y la huella de los bytes ofrecidos en la composición de producción. Registra controles ausentes o fallidos y respeta el límite de reparación.

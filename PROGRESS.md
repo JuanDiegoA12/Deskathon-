@@ -78,6 +78,14 @@
 - **Bloqueo.** OpenCode v2.5.1 llegó al proveedor con el precio cero confirmado, pero este devolvió HTTP 429 por cuota gratuita agotada. La demo ATS y la comprobación en Deska Desktop quedan pendientes.
 - **Evidencia.** 278 pruebas Pytest aprobadas y dos omitidas por defecto. Las dos integraciones opt-in y las dos pruebas del panel pasaron por separado. Consulta [configuración y próximos pasos](JUAN_PROGRESS.md#fase-2--activación-operativa-de-m05m10).
 
+## Integración local · M11 y misión final
+
+- **Base y respaldo.** La rama local `integration/matu-juan-final` parte de `1eea6be`, que añade cinco commits de Juan sobre el SHA publicado de Matu `349998b`. Ambas referencias se confirmaron en el remoto. La suma de los tres archivos del respaldo pasó y el parche y el archivo de nuevas rutas coinciden con el checkout original de Matu. Se corrigió un import de `RuntimeFailure` que impedía cargar el constructor.
+- **M11.** Credenciales individuales revocables, propiedad y aislamiento de expedientes, migración explícita, planes por proyecto fijados en SQLite, registro de observaciones por tecnología y normalización de escáneres. Los adapters reales siguen en la infraestructura de Juan. Se conservaron M10, ATS, los cinco agentes, el constructor modular y Deska.
+- **Ejecución real.** La última evidencia publicada de la fase 5G muestra un rechazo por sintaxis antes del Verificador. La rama consultada aún carecía del contrato y sondas `CSV_DUPLICADOS`. El host de Matu carece de Docker rootless, Ollama y SearXNG activos. No se inició una demostración adicional ni se produjo ZIP real. La [composición y el procedimiento](docs/DEMO.md#primera-demostración-integrada) están preparados para que Juan habilite el catálogo y coordine un único proyecto.
+- **Verificación final.** 451 pruebas Python aprobadas y tres omitidas (Ollama, Docker rootless y candidato local de suma). Dos pruebas Node aprobadas. Las pruebas cubren aislamiento por usuario, descargas, planes CLI distintos, ATS, observaciones por formato y escáneres. Una sonda de control comprobó que `CSV_DUPLICADOS` se puede seleccionar sin exigir `ATS_RECONCILIACION`. El catálogo real de Juan queda pendiente. La política de escaneo queda fijada con el plan.
+- **Publicación.** Commit de integración local. Push normal a `feature/matu-core` pendiente de autorización. [Referencias, controles y límites](docs/SECURITY.md#controles-m11-y-procedencia).
+
 ## M10 · Defensa en profundidad
 
 - **Fábrica.** Token Bearer local obligatorio, validación de cliente, Host y Origin, límite de cuerpo, errores públicos saneados y SQLite privada. Los flujos de la interfaz preservan la autenticación también para descargar. Se bloquean credenciales reconocibles antes de transferir entradas o resultados estructurados a la siguiente etapa.

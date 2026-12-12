@@ -1,6 +1,7 @@
 """HTTP entry point and public project representations."""
 
 import re
+from dataclasses import replace
 from hashlib import sha256
 from ipaddress import ip_address
 from os import environ
@@ -10,7 +11,8 @@ from typing import Annotated, Literal, TypeVar
 from uuid import UUID
 
 from anyio import fail_after
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Path as HTTPPath, Query, Request, Response, status
+from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Path as HTTPPath, Query, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -18,8 +20,13 @@ from pydantic import AwareDatetime, ConfigDict, Field, ValidationError, model_se
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .contracts import AgentRole, Contract, Failure, ProjectEvent, ProjectState, RepairCount, SecurityReport, Stage, Text
+from .contracts import (
+    AgentRole, Contract, Failure, ProjectEvent, ProjectState, RepairCount, ScanFinding, ScanStatus, ScanTool,
+    SecurityReport, Stage, Text,
+)
+from .identity import AccessProfile, IdentityDenied, Role
 from .orchestrator import Orchestrator, ProjectBusy
+from .security import SecurityProfile
 from .web_runtime import (
     ArtifactDownload, ExecutionDenied, ExecutionOptions, RuntimeAvailabilityError, RuntimeBindings, load_runtime,
 )
@@ -60,9 +67,11 @@ def _is_loopback_peer(scope: Scope) -> bool:
 
 
 class LocalHTTPBoundary:
-    def __init__(self, app: ASGIApp, *, api_token: str | None):
+    def __init__(self, app: ASGIApp, *, api_token: str | None, store: SQLiteStore, profile: AccessProfile):
         self.app = app
         self.token = api_token.encode("ascii") if api_token is not None else None
+        self.store = store
+        self.profile = profile
 
     def _check_context(self, scope: Scope, headers: Headers) -> None:
         hosts = headers.getlist("host")
@@ -70,7 +79,8 @@ class LocalHTTPBoundary:
         match = LOCAL_HOST.fullmatch(host)
         if not match or (match[2] and not 1 <= int(match[2]) <= 65535):
             raise HTTPException(400, "Host inválido para el servicio local.")
-        if self.token is not None and (match[1] == "testserver" or not _is_loopback_peer(scope)):
+        protected = self.token is not None or self.profile is AccessProfile.MULTIUSER
+        if protected and (match[1] == "testserver" or not _is_loopback_peer(scope)):
             raise HTTPException(403, "Acceso limitado al equipo local.")
         origins = headers.getlist("origin")
         sites = headers.getlist("sec-fetch-site")
@@ -79,12 +89,30 @@ class LocalHTTPBoundary:
         ):
             raise HTTPException(403, "Origen no autorizado.")
 
-        public_web = scope["method"] in {"GET", "HEAD"} and scope["path"] in PUBLIC_WEB_PATHS
-        if self.token is not None and not public_web:
-            credentials = headers.getlist("authorization")
-            scheme, _, value = credentials[0].partition(" ") if len(credentials) == 1 else ("", "", "")
-            if scheme.lower() != "bearer" or not compare_digest(value.encode("latin-1"), self.token):
-                raise HTTPException(401, "Introduce un token local válido.", headers={"WWW-Authenticate": "Bearer"})
+    def _authorize(self, scope: Scope, headers: Headers) -> None:
+        if scope["method"] in {"GET", "HEAD"} and scope["path"] in PUBLIC_WEB_PATHS:
+            return
+        if self.profile is AccessProfile.LOCAL:
+            try:
+                self.store.require_local()
+            except IdentityDenied as exc:
+                raise HTTPException(403, str(exc)) from None
+            if self.token is None:
+                return
+        credentials = headers.getlist("authorization")
+        value = ""
+        if len(credentials) == 1:
+            scheme, _, token = credentials[0].partition(" ")
+            if scheme.lower() == "bearer":
+                value = token
+        if self.profile is AccessProfile.MULTIUSER:
+            try:
+                scope.setdefault("state", {})["timba_store"] = self.store.for_actor(self.store.authenticate(value))
+                return
+            except IdentityDenied as exc:
+                raise HTTPException(401, str(exc), headers={"WWW-Authenticate": "Bearer"}) from None
+        if self.token is None or not compare_digest(value.encode("latin-1"), self.token):
+            raise HTTPException(401, "Introduce un token local válido.", headers={"WWW-Authenticate": "Bearer"})
 
     @staticmethod
     async def _read_body(headers: Headers, receive: Receive) -> bytes | None:
@@ -133,6 +161,7 @@ class LocalHTTPBoundary:
         headers = Headers(scope=scope)
         try:
             self._check_context(scope, headers)
+            await run_in_threadpool(self._authorize, scope, headers)
             body = await self._read_body(headers, receive)
         except HTTPException as exc:
             response = JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
@@ -158,6 +187,13 @@ class ProjectBrief(Contract):
 
 class ProjectCreate(ProjectBrief):
     defer_start: bool = False
+
+
+class IdentityStatus(Contract):
+    profile: AccessProfile
+    user_id: UUID | None = None
+    name: str | None = None
+    role: Role | None = None
 
 
 class ProjectStatus(Contract):
@@ -234,6 +270,17 @@ class DesignFindings(Contract):
     approach: Approach
     summary: Text
     deliverables: list[Text]
+    acceptance_criteria: list[AcceptanceCriterion]
+    security_profile: SecurityProfile | None
+
+
+class ScanSummary(Contract):
+    tool: ScanTool
+    status: ScanStatus
+    required: bool
+    version: str | None
+    evidence: Text
+    findings: tuple[ScanFinding, ...]
 
 
 class ProjectFindings(SecurityProjection):
@@ -241,6 +288,7 @@ class ProjectFindings(SecurityProjection):
     research: ResearchFindings | None
     design: DesignFindings | None
     validation_checks: list[Text]
+    scans: tuple[ScanSummary, ...] = ()
 
 
 class EventPage(Contract):
@@ -271,35 +319,53 @@ def default_database_path() -> str:
     return environ.get("TIMBA_DB", "timba.sqlite3")
 
 
+def default_access_profile() -> AccessProfile:
+    return AccessProfile(environ.get("TIMBA_PROFILE", AccessProfile.LOCAL))
+
+
 def _run_in_background(orchestrator: Orchestrator, project_id: UUID) -> None:
     try:
-        orchestrator.run(project_id)
-    except ProjectBusy:
-        # An existing worker owns this project.
+        with orchestrator.store._worker_scope(project_id):
+            orchestrator.run(project_id)
+    except (IdentityDenied, ProjectBusy, ProjectNotFound):
+        # The authorization can disappear before the worker starts.
         pass
 
 
 def create_app(
     store: SQLiteStore, *, orchestrator: Orchestrator | None = None,
     runtime: RuntimeBindings | None = None, runtime_error: RuntimeAvailabilityError | None = None,
-    api_token: str | None = None,
+    api_token: str | None = None, profile: AccessProfile | str = AccessProfile.LOCAL,
 ) -> FastAPI:
+    profile = AccessProfile(profile)
     if orchestrator is not None and runtime is not None:
         raise ValueError("Configura una sola composición del runtime.")
+    if profile is AccessProfile.MULTIUSER and (orchestrator is not None or api_token is not None):
+        raise ValueError("El perfil multiuser requiere identidades individuales y una composición por proyecto.")
     if api_token is not None and not API_TOKEN.fullmatch(api_token):
         raise ValueError("TIMBA_API_TOKEN debe contener entre 32 y 128 caracteres en formato base64url.")
+    if profile is AccessProfile.LOCAL:
+        try:
+            store.require_local()
+        except IdentityDenied as exc:
+            raise ValueError(str(exc)) from None
     app = FastAPI(title="Timba")
-    app.add_middleware(LocalHTTPBoundary, api_token=api_token)
+    app.add_middleware(LocalHTTPBoundary, api_token=api_token, store=store, profile=profile)
     app.mount("/assets", StaticFiles(directory=WEB_ROOT, check_dir=False), name="assets")
     unavailable = runtime_error or RuntimeAvailabilityError("runtime_unconfigured")
 
-    def status_view(project: ProjectState) -> ProjectStatus:
+    def authorized_store(request: Request) -> SQLiteStore:
+        if profile is AccessProfile.MULTIUSER:
+            return request.state.timba_store
+        return store
+
+    def status_view(project: ProjectState, scope: SQLiteStore) -> ProjectStatus:
         return ProjectStatus.model_validate(project).model_copy(
-            update={"execution_requested": store.get_execution(project.id) is not None},
+            update={"execution_requested": scope.get_execution(project.id) is not None},
         )
 
-    def approved_resolver(project_id: UUID):
-        settings = store.get_execution(project_id)
+    def approved_resolver(project_id: UUID, scope: SQLiteStore):
+        settings = scope.get_execution(project_id)
         if runtime is None or settings is None or settings.get("runtime_id") != runtime.runtime_id:
             return None
         return runtime.artifact_resolver
@@ -308,10 +374,17 @@ def create_app(
     def workspace() -> FileResponse:
         return FileResponse(WEB_ROOT / "index.html")
 
+    @app.get("/identity")
+    def identity(scope: SQLiteStore = Depends(authorized_store)) -> IdentityStatus:
+        actor = scope.actor
+        if actor is None:
+            return IdentityStatus(profile=profile)
+        return IdentityStatus(profile=profile, user_id=actor.user_id, name=actor.name, role=actor.role)
+
     @app.get("/runtime")
-    def inspect_runtime(project_id: UUID | None = None) -> RuntimeStatus:
+    def inspect_runtime(project_id: UUID | None = None, scope: SQLiteStore = Depends(authorized_store)) -> RuntimeStatus:
         if project_id is not None:
-            store.get(project_id)
+            scope.get(project_id)
         if runtime is None:
             return RuntimeStatus(
                 available=False,
@@ -326,7 +399,10 @@ def create_app(
             ),
             model_is_local=runtime.model_is_local,
             runners_are_local=runtime.runners_are_local,
-            resources=[ResourceOption(id=item.id) for item in runtime.allowed_resources(project_id)],
+            resources=[
+                ResourceOption(id=item.id) for item in runtime.allowed_resources(project_id)
+                if profile is AccessProfile.LOCAL or item.project_id is not None
+            ],
             public_search_topics=list(runtime.public_search_topics),
             downloads=runtime.artifact_resolver is not None,
         )
@@ -334,6 +410,10 @@ def create_app(
     @app.exception_handler(ProjectNotFound)
     async def project_not_found(_request: Request, exc: ProjectNotFound) -> JSONResponse:
         return JSONResponse(status_code=status.HTTP_404_NOT_FOUND, content={"detail": str(exc)})
+
+    @app.exception_handler(IdentityDenied)
+    async def identity_denied(_request: Request, exc: IdentityDenied) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": str(exc)})
 
     @app.exception_handler(ProjectConflict)
     async def project_conflict(_request: Request, exc: ProjectConflict) -> JSONResponse:
@@ -354,23 +434,27 @@ def create_app(
         )
 
     @app.get("/projects")
-    def list_projects(limit: Annotated[int, Query(ge=1, le=100)] = 100) -> list[ProjectStatus]:
-        return [status_view(project) for project in store.list_projects(limit=limit)]
+    def list_projects(
+        limit: Annotated[int, Query(ge=1, le=100)] = 100, scope: SQLiteStore = Depends(authorized_store),
+    ) -> list[ProjectStatus]:
+        return [status_view(project, scope) for project in scope.list_projects(limit=limit)]
 
     @app.post("/projects", status_code=status.HTTP_201_CREATED)
-    def create_project(request: ProjectCreate, background_tasks: BackgroundTasks) -> ProjectStatus:
-        project = store.create(request.brief)
+    def create_project(
+        request: ProjectCreate, background_tasks: BackgroundTasks, scope: SQLiteStore = Depends(authorized_store),
+    ) -> ProjectStatus:
+        project = scope.create(request.brief)
         if orchestrator is not None and not request.defer_start:
             background_tasks.add_task(_run_in_background, orchestrator, project.id)
         return ProjectStatus.model_validate(project)
 
     @app.get("/projects/{project_id}")
-    def read_project(project_id: UUID) -> ProjectStatus:
-        return status_view(store.get(project_id))
+    def read_project(project_id: UUID, scope: SQLiteStore = Depends(authorized_store)) -> ProjectStatus:
+        return status_view(scope.get(project_id), scope)
 
     @app.get("/projects/{project_id}/execution")
-    def read_execution(project_id: UUID) -> ExecutionOptions | None:
-        saved = store.get_execution(project_id)
+    def read_execution(project_id: UUID, scope: SQLiteStore = Depends(authorized_store)) -> ExecutionOptions | None:
+        saved = scope.get_execution(project_id)
         if saved is None:
             return None
         return ExecutionOptions.model_validate({key: value for key, value in saved.items() if key != "runtime_id"})
@@ -378,29 +462,40 @@ def create_app(
     @app.post("/projects/{project_id}/start", status_code=status.HTTP_202_ACCEPTED)
     def start_project(
         project_id: UUID, options: ExecutionOptions, background_tasks: BackgroundTasks,
+        scope: SQLiteStore = Depends(authorized_store),
     ) -> ProjectStatus:
-        project = store.get(project_id)
+        project = scope.get(project_id)
         if runtime is None:
             raise HTTPException(status_code=503, detail=f"{unavailable.public_message} La solicitud sigue guardada.")
-        agents = runtime.agents_for(project, options)
-        reserved = store.reserve_execution(project_id, {**options.canonical(), "runtime_id": runtime.runtime_id})
+        bindings = runtime
+        if profile is AccessProfile.MULTIUSER:
+            bindings = replace(
+                runtime,
+                resources=tuple(item for item in runtime.resources if item.project_id == project_id),
+                systems=tuple(item for item in runtime.systems if item.project_id == project_id),
+            )
+        agents = bindings.agents_for(project, options)
+        reserved = scope.reserve_execution(project_id, {**options.canonical(), "runtime_id": bindings.runtime_id})
         background_tasks.add_task(
-            _run_in_background, Orchestrator(store, agents, runtime_id=runtime.runtime_id), project_id,
+            _run_in_background, Orchestrator(scope, agents, runtime_id=bindings.runtime_id), project_id,
         )
-        return status_view(reserved)
+        return status_view(reserved, scope)
 
     @app.get("/projects/{project_id}/events")
-    def read_events(project_id: UUID, page: Annotated[EventPage, Query()]) -> list[ProjectEvent]:
-        return store.events(project_id, after=page.after, limit=page.limit)
+    def read_events(
+        project_id: UUID, page: Annotated[EventPage, Query()], scope: SQLiteStore = Depends(authorized_store),
+    ) -> list[ProjectEvent]:
+        return scope.events(project_id, after=page.after, limit=page.limit)
 
     @app.get("/projects/{project_id}/findings")
-    def read_findings(project_id: UUID) -> ProjectFindings:
-        project = store.get(project_id)
+    def read_findings(project_id: UUID, scope: SQLiteStore = Depends(authorized_store)) -> ProjectFindings:
+        project = scope.get(project_id)
         analysis = _recorded_output(project, AgentRole.ANALYST, Analysis)
         report = _recorded_output(project, AgentRole.RESEARCHER, ResearchReport)
         design = _recorded_output(project, AgentRole.ARCHITECT, Blueprint)
         verifier = project.results.get(AgentRole.VALIDATOR)
         validation = verifier.validation if verifier else None
+        security = validation.security if validation else None
         return ProjectFindings(
             missing_information=analysis.missing_indispensable if analysis else [],
             research=ResearchFindings(
@@ -413,49 +508,70 @@ def create_app(
             design=DesignFindings(
                 format=design.format, approach=design.approach,
                 summary=design.summary, deliverables=design.deliverables,
+                acceptance_criteria=design.acceptance_criteria, security_profile=design.security_profile,
             ) if design else None,
             validation_checks=(
                 validation.checks if project.stage is Stage.FAILED and validation else []
             ),
-            security=SecurityReport(controls=validation.security.controls) if validation and validation.security else None,
+            security=SecurityReport(controls=security.controls) if security else None,
+            scans=tuple(
+                ScanSummary(
+                    tool=scan.tool, status=scan.status, required=scan.required,
+                    version=scan.version, evidence=scan.evidence, findings=scan.findings,
+                ) for scan in security.scans
+            ) if security else (),
         )
 
     @app.get("/projects/{project_id}/result")
-    def read_result(project_id: UUID) -> ProjectResult:
-        return get_project_result(store.get(project_id))
+    def read_result(project_id: UUID, scope: SQLiteStore = Depends(authorized_store)) -> ProjectResult:
+        return get_project_result(scope.get(project_id))
 
     @app.get("/projects/{project_id}/delivery")
-    def read_delivery(project_id: UUID) -> Delivery:
-        project = store.get(project_id)
+    def read_delivery(project_id: UUID, scope: SQLiteStore = Depends(authorized_store)) -> Delivery:
+        project = scope.get(project_id)
         approved = get_project_result(project)
         design = _recorded_output(project, AgentRole.ARCHITECT, Blueprint)
         verifier = project.results.get(AgentRole.VALIDATOR)
-        downloads = approved_resolver(project.id) is not None
+        security = verifier.validation.security if verifier and verifier.validation else None
+        digests = security.artifact_digests if security else {}
+        downloads = approved_resolver(project.id, scope) is not None
         return Delivery(
             project_id=project.id,
             criteria=design.acceptance_criteria if design else [],
             checks=verifier.validation.checks if verifier and verifier.validation else [],
-            security=verifier.validation.security if verifier and verifier.validation else None,
+            security=security,
             artifacts=[
                 DeliveryArtifact(
-                    ref=ref, download_url=f"/projects/{project.id}/artifacts/{index}" if downloads else None,
+                    ref=ref,
+                    download_url=(
+                        f"/projects/{project.id}/artifacts/{index}"
+                        if downloads and (profile is AccessProfile.LOCAL or ref in digests) else None
+                    ),
                 )
                 for index, ref in enumerate(approved.artifact_refs)
             ],
         )
 
     @app.get("/projects/{project_id}/artifacts/{index}", response_class=Response)
-    def download_artifact(project_id: UUID, index: Annotated[int, HTTPPath(ge=0)]) -> Response:
-        project = store.get(project_id)
+    def download_artifact(
+        project_id: UUID, index: Annotated[int, HTTPPath(ge=0)], scope: SQLiteStore = Depends(authorized_store),
+    ) -> Response:
+        project = scope.get(project_id)
         approved = get_project_result(project)
         if index >= len(approved.artifact_refs):
             raise HTTPException(status_code=404, detail="Artefacto aprobado no encontrado.")
         reference = approved.artifact_refs[index]
-        resolve = approved_resolver(project_id)
+        resolve = approved_resolver(project_id, scope)
         if resolve is None:
             raise HTTPException(status_code=503, detail="El runtime autorizado no proporciona esta descarga.")
+        validation = project.results[AgentRole.VALIDATOR].validation
+        security = validation.security if validation else None
+        expected = security.artifact_digests.get(reference) if security else None
+        if expected is None and (security is not None or profile is AccessProfile.MULTIUSER):
+            raise HTTPException(status_code=502, detail="La entrega no tiene un sello verificable para este archivo.")
         try:
-            artifact = resolve(project_id, reference)
+            with scope._worker_scope(project_id):
+                artifact = resolve(project_id, reference)
         except (OSError, ValueError):
             raise HTTPException(status_code=502, detail="El runtime no pudo resolver el artefacto.") from None
         if artifact is None:
@@ -466,11 +582,9 @@ def create_app(
             or not isinstance(artifact.content, bytes) or len(artifact.content) > MAX_ARTIFACT_BYTES
         ):
             raise HTTPException(status_code=502, detail="El runtime devolvió un artefacto que no puede descargarse.")
-        validation = project.results[AgentRole.VALIDATOR].validation
-        if validation and validation.security:
-            expected = validation.security.artifact_digests.get(reference)
-            if expected != sha256(artifact.content).hexdigest():
-                raise HTTPException(status_code=502, detail="El archivo no coincide con la entrega validada.")
+        if expected is not None and expected != sha256(artifact.content).hexdigest():
+            raise HTTPException(status_code=502, detail="El archivo no coincide con la entrega validada.")
+        scope.audit_download(project_id)
         return Response(
             artifact.content, media_type="application/octet-stream",
             headers={
@@ -481,17 +595,23 @@ def create_app(
         )
 
     @app.post("/projects/{project_id}/cancel")
-    def cancel_project(project_id: UUID) -> ProjectStatus:
-        return status_view(store.cancel(project_id))
+    def cancel_project(project_id: UUID, scope: SQLiteStore = Depends(authorized_store)) -> ProjectStatus:
+        return status_view(scope.cancel(project_id), scope)
 
     return app
 
 
 def create_default_app() -> FastAPI:
-    token = environ.get("TIMBA_API_TOKEN", "")
-    if not API_TOKEN.fullmatch(token):
+    profile = default_access_profile()
+    token = environ.get("TIMBA_API_TOKEN", "") if profile is AccessProfile.LOCAL else None
+    if token is not None and not API_TOKEN.fullmatch(token):
         raise ValueError("TIMBA_API_TOKEN debe contener entre 32 y 128 caracteres en formato base64url.")
     store = SQLiteStore(default_database_path())
+    if profile is AccessProfile.LOCAL:
+        try:
+            store.require_local()
+        except IdentityDenied as exc:
+            raise ValueError(str(exc)) from None
     reference = environ.get("TIMBA_RUNTIME_FACTORY")
     runtime = None
     runtime_error = None
@@ -502,4 +622,4 @@ def create_default_app() -> FastAPI:
             runtime_error = error
         except Exception:
             runtime_error = RuntimeAvailabilityError("runtime_load_failed")
-    return create_app(store, runtime=runtime, runtime_error=runtime_error, api_token=token)
+    return create_app(store, runtime=runtime, runtime_error=runtime_error, api_token=token, profile=profile)

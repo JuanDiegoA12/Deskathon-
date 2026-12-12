@@ -7,14 +7,16 @@ from importlib import import_module
 from os import environ
 from pathlib import Path
 from threading import Event, Thread
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import ValidationError
 
 from .contracts import (
     AgentRole, BuildRequest, BuildResponse, ErrorCode, ModelRequest, ModelResponse, RuntimeFailure,
-    SearchRequest, Stage, TERMINAL_STAGES, operation_id_for,
+    SearchRequest, Stage, TERMINAL_STAGES, TestRunner, operation_id_for,
 )
+from .m05_criteria import CriterionProbe, CriterionTestRunner, PlanProvider
+from .m11_observations import ObservationRegistry
 from .public_research import PublicSourceReader, SearxngSearchProvider
 from .runtime.artifacts import ArtifactStore
 from .runtime.builder import BuildOptions, IsolatedOpenCode, OpenCodeRunner
@@ -22,6 +24,7 @@ from .runtime.core import failure
 from .runtime.models import ModelCall, ModelRouter
 from .runtime.sandbox import DockerSandbox
 from .runtime.validation import Validator
+from .scanning import ScannerRegistry
 from .specialized import Blueprint, InferenceTimeouts
 from .storage import SQLiteStore
 from .web_runtime import RuntimeAvailabilityError, RuntimeBindings
@@ -46,6 +49,7 @@ class ProjectOpenCode:
     store: SQLiteStore
     runtime_id: str
     coverage_check: Callable[[Blueprint], list[str]] | None = None
+    plan_check: Callable[[UUID, Blueprint], None] | None = None
 
     def build(self, request: BuildRequest) -> BuildResponse:
         project = self.store.get(request.project_id)
@@ -61,7 +65,7 @@ class ProjectOpenCode:
         ):
             raise failure(ErrorCode.INVALID_INPUT, "El proyecto no autorizó esta operación de OpenCode.")
 
-        if self.coverage_check is not None:
+        if self.coverage_check is not None or self.plan_check is not None:
             architect = project.results.get(AgentRole.ARCHITECT)
             if architect is None or not architect.ok or architect.role != AgentRole.ARCHITECT:
                 raise failure(ErrorCode.INVALID_OUTPUT, "El proyecto no tiene un blueprint verificable.")
@@ -72,9 +76,12 @@ class ProjectOpenCode:
                 raise failure(ErrorCode.INVALID_OUTPUT, "El proyecto no tiene un blueprint verificable.") from None
             if proposed != blueprint:
                 raise failure(ErrorCode.INVALID_INPUT, "La construcción no corresponde al diseño registrado.")
-            issues = self.coverage_check(blueprint)
-            if issues:
-                raise failure(ErrorCode.VALIDATION_FAILED, " ".join(issues))
+            if self.coverage_check is not None:
+                issues = self.coverage_check(blueprint)
+                if issues:
+                    raise failure(ErrorCode.VALIDATION_FAILED, " ".join(issues))
+            if self.plan_check is not None:
+                self.plan_check(project.id, blueprint)
 
         stop = Event()
         cancelled = Event()
@@ -104,7 +111,11 @@ class TrustedDeployment:
 
     isolated_execute: IsolatedOpenCode
     free_model_check: Callable[[str], bool]
-    probes: tuple
+    probes: tuple[CriterionProbe, ...] = ()
+    plan_provider: PlanProvider | None = None
+    observation_registry: ObservationRegistry | None = None
+    scanner_registry: ScannerRegistry | None = None
+    technical_validator: TestRunner | None = None
 
 
 def _required(name: str) -> str:
@@ -125,7 +136,9 @@ def _deployment() -> TrustedDeployment:
         raise RuntimeAvailabilityError("deployment_invalid") from None
     if (
         not isinstance(hooks, TrustedDeployment) or not callable(hooks.isolated_execute)
-        or not callable(hooks.free_model_check) or not hooks.probes
+        or not callable(hooks.free_model_check)
+        or not hooks.probes and not callable(hooks.plan_provider)
+        or hooks.probes and hooks.plan_provider is not None
     ):
         raise RuntimeAvailabilityError("deployment_invalid")
     return hooks
@@ -175,15 +188,21 @@ def create_runtime() -> RuntimeBindings:
     project_store = SQLiteStore(environ.get("TIMBA_DB", "timba.sqlite3"))
     runner = OpenCodeRunner(artifacts, isolated_execute=hooks.isolated_execute, free_model_check=hooks.free_model_check)
     from .m05_artifacts import ApprovedArtifactResolver
-    from .m05_criteria import CriterionTestRunner
-
     hosts = tuple(item.strip() for item in environ.get("TIMBA_M05_SOURCE_HOSTS", "").split(",") if item.strip())
+    planned = hooks.plan_provider is not None or hooks.observation_registry is not None
     test = CriterionTestRunner(
-        Validator(artifacts, sandbox), artifacts, sandbox, project_store, probes=hooks.probes, require_security=True,
+        hooks.technical_validator if hooks.technical_validator is not None else Validator(artifacts, sandbox),
+        artifacts, sandbox, project_store, probes=hooks.probes, require_security=True,
+        runtime_id=runtime_id if planned else None,
+        plan_provider=hooks.plan_provider, observation_registry=hooks.observation_registry,
+        scanner_registry=hooks.scanner_registry,
     )
     bindings = RuntimeBindings(
         model=LocalJsonModel(router), search=search,
-        build=ProjectOpenCode(runner, project_store, runtime_id, coverage_check=test.coverage_issues),
+        build=ProjectOpenCode(
+            runner, project_store, runtime_id, coverage_check=test.coverage_issues,
+            plan_check=test.authorize_plan if planned else None,
+        ),
         test=test,
         artifact_resolver=ApprovedArtifactResolver(project_store, artifacts),
         source_reader=PublicSourceReader(hosts) if hosts else None,

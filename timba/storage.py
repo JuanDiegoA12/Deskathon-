@@ -7,6 +7,8 @@ import sqlite3
 import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
+from copy import copy
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
@@ -15,6 +17,7 @@ from uuid import UUID, uuid4
 from .contracts import (
     ErrorCode, Failure, JsonData, ProjectEvent, ProjectState, Stage, TERMINAL_STAGES,
 )
+from .identity import Actor, IdentityDenied, IssuedCredential, Role, credential_verifier, identity_name, issue_credential
 
 
 class ProjectNotFound(LookupError):
@@ -26,6 +29,8 @@ class ProjectConflict(Exception):
 
 
 _DATABASE_CREATION = Lock()
+_WORKER_PROJECT: ContextVar[tuple[Path, str, str] | None] = ContextVar("worker_project", default=None)
+_OWNER_FILTER = "owner_id IS ? AND (? IS NOT NULL OR NOT EXISTS (SELECT 1 FROM identities))"
 
 
 def _prepare_database(path: Path) -> None:
@@ -63,6 +68,7 @@ def _private_lock_file(name: str, directory: int) -> Iterator[int]:
 class SQLiteStore:
     def __init__(self, path: str | Path):
         self.path = Path(path).resolve()
+        self.actor: Actor | None = None
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.lock_dir = self.path.with_name(f"{self.path.name}.locks")
         _prepare_database(self.path)
@@ -83,6 +89,44 @@ class SQLiteStore:
                     settings TEXT NOT NULL
                 );
             """)
+        self._migrate_identity()
+
+    def _migrate_identity(self) -> None:
+        with self._write() as db:
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS identities (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT UNIQUE NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('operator', 'admin')),
+                    verifier BLOB UNIQUE CHECK (verifier IS NULL OR length(verifier) = 32)
+                )
+            """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(projects)")}
+            if "owner_id" not in columns:
+                db.execute("ALTER TABLE projects ADD COLUMN owner_id TEXT REFERENCES identities(id)")
+            db.execute("CREATE INDEX IF NOT EXISTS projects_owner ON projects(owner_id)")
+            db.execute("""
+                CREATE TRIGGER IF NOT EXISTS projects_require_owner BEFORE INSERT ON projects
+                WHEN NEW.owner_id IS NULL AND EXISTS (SELECT 1 FROM identities)
+                BEGIN
+                    SELECT RAISE(ABORT, 'El proyecto requiere un propietario autenticado.');
+                END
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS identity_audit (
+                    sequence INTEGER PRIMARY KEY,
+                    recorded_at TEXT NOT NULL,
+                    actor_id TEXT NOT NULL REFERENCES identities(id),
+                    action TEXT NOT NULL,
+                    subject_id TEXT NOT NULL
+                )
+            """)
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS validation_plans (
+                    project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id),
+                    document TEXT NOT NULL
+                )
+            """)
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=5)
@@ -96,11 +140,146 @@ class SQLiteStore:
             yield db
 
     @staticmethod
-    def _get(db: sqlite3.Connection, project_id: UUID) -> ProjectState:
-        row = db.execute("SELECT document FROM projects WHERE id = ?", (str(project_id),)).fetchone()
+    def _require_local(db: sqlite3.Connection) -> None:
+        if db.execute("SELECT 1 FROM identities LIMIT 1").fetchone() is not None:
+            raise IdentityDenied("Esta base requiere el perfil multiuser.")
+
+    def require_local(self) -> None:
+        with closing(self._connect()) as db:
+            self._require_local(db)
+
+    def authenticate(self, token: str) -> Actor:
+        verifier = credential_verifier(token)
+        if verifier is not None:
+            with closing(self._connect()) as db:
+                row = db.execute("SELECT id, name, role FROM identities WHERE verifier = ?", (verifier,)).fetchone()
+            if row is not None:
+                return Actor(UUID(row[0]), row[1], Role(row[2]), verifier)
+        raise IdentityDenied("Introduce un token individual válido.")
+
+    @staticmethod
+    def _verified_actor(db: sqlite3.Connection, actor: Actor) -> Actor:
+        row = db.execute(
+            "SELECT name, role FROM identities WHERE id = ? AND verifier = ?", (str(actor.user_id), actor.verifier),
+        ).fetchone()
         if row is None:
-            raise ProjectNotFound(f"Proyecto desconocido: {project_id}")
+            raise IdentityDenied("Introduce un token individual válido.")
+        return Actor(actor.user_id, row[0], Role(row[1]), actor.verifier)
+
+    @classmethod
+    def _require_admin(cls, db: sqlite3.Connection, actor: Actor) -> None:
+        if cls._verified_actor(db, actor).role is not Role.ADMIN:
+            raise IdentityDenied("La operación requiere una identidad administradora.")
+
+    def for_actor(self, actor: Actor) -> "SQLiteStore":
+        scoped = copy(self)
+        with closing(self._connect()) as db:
+            scoped.actor = self._verified_actor(db, actor)
+        return scoped
+
+    @staticmethod
+    def _audit(db: sqlite3.Connection, actor: UUID, action: str, subject: UUID) -> None:
+        db.execute(
+            "INSERT INTO identity_audit (recorded_at, actor_id, action, subject_id) VALUES (?, ?, ?, ?)",
+            (datetime.now(UTC).isoformat(), str(actor), action, str(subject)),
+        )
+
+    @classmethod
+    def _create_identity(
+        cls, db: sqlite3.Connection, name: str, role: Role, manager: UUID | None = None,
+    ) -> IssuedCredential:
+        credential = issue_credential(uuid4(), identity_name(name), role)
+        actor = credential.actor
+        if db.execute("SELECT 1 FROM identities WHERE name = ?", (actor.name,)).fetchone():
+            raise ValueError("El nombre de usuario ya existe.")
+        db.execute(
+            "INSERT INTO identities (id, name, role, verifier) VALUES (?, ?, ?, ?)",
+            (str(actor.user_id), actor.name, actor.role, actor.verifier),
+        )
+        cls._audit(db, manager or actor.user_id, "identity_created", actor.user_id)
+        return credential
+
+    def bootstrap_admin(self, name: str) -> IssuedCredential:
+        with self._write() as db:
+            self._require_local(db)
+            return self._create_identity(db, name, Role.ADMIN)
+
+    def create_identity(self, actor: Actor, name: str, role: Role | str = Role.OPERATOR) -> IssuedCredential:
+        with self._write() as db:
+            self._require_admin(db, actor)
+            return self._create_identity(db, name, Role(role), actor.user_id)
+
+    def rotate_identity(self, actor: Actor, user_id: UUID) -> IssuedCredential:
+        with self._write() as db:
+            self._require_admin(db, actor)
+            row = db.execute("SELECT name, role FROM identities WHERE id = ?", (str(user_id),)).fetchone()
+            if row is None:
+                raise ValueError("Identidad desconocida.")
+            credential = issue_credential(user_id, row[0], Role(row[1]))
+            db.execute("UPDATE identities SET verifier = ? WHERE id = ?", (credential.actor.verifier, str(user_id)))
+            self._audit(db, actor.user_id, "credential_rotated", user_id)
+            return credential
+
+    def revoke_identity(self, actor: Actor, user_id: UUID) -> None:
+        with self._write() as db:
+            self._require_admin(db, actor)
+            if user_id == actor.user_id:
+                raise ValueError("Otra identidad administradora debe revocar esta credencial.")
+            result = db.execute("UPDATE identities SET verifier = NULL WHERE id = ?", (str(user_id),))
+            if result.rowcount == 0:
+                raise ValueError("Identidad desconocida.")
+            self._audit(db, actor.user_id, "credential_revoked", user_id)
+
+    def legacy_projects(self, actor: Actor) -> list[UUID]:
+        with self._write() as db:
+            self._require_admin(db, actor)
+            return [UUID(row[0]) for row in db.execute("SELECT id FROM projects WHERE owner_id IS NULL ORDER BY rowid")]
+
+    def assign_legacy(self, actor: Actor, project_id: UUID, owner_id: UUID) -> None:
+        with self._write() as db:
+            self._require_admin(db, actor)
+            if not db.execute("SELECT 1 FROM identities WHERE id = ?", (str(owner_id),)).fetchone():
+                raise ValueError("Identidad desconocida.")
+            result = db.execute(
+                "UPDATE projects SET owner_id = ? WHERE id = ? AND owner_id IS NULL", (str(owner_id), str(project_id)),
+            )
+            if result.rowcount == 0:
+                raise ProjectNotFound("Proyecto histórico sin asignar no encontrado.")
+            self._audit(db, actor.user_id, "legacy_project_assigned", project_id)
+
+    def _scope_owner(self, db: sqlite3.Connection, project_id: UUID | None = None) -> str | None:
+        worker = _WORKER_PROJECT.get()
+        if worker is not None:
+            path, authorized_project, owner = worker
+            if (self.path, str(project_id)) != (path, authorized_project) or (
+                self.actor is not None and str(self.actor.user_id) != owner
+            ):
+                raise ProjectNotFound("Proyecto no encontrado.")
+            return owner
+        if self.actor is None:
+            return None
+        return str(self._verified_actor(db, self.actor).user_id)
+
+    def _get(self, db: sqlite3.Connection, project_id: UUID) -> ProjectState:
+        owner = self._scope_owner(db, project_id)
+        row = db.execute(
+            f"SELECT document FROM projects WHERE id = ? AND {_OWNER_FILTER}",  # Fixed SQL, bound parameters.
+            (str(project_id), owner, owner),
+        ).fetchone()
+        if row is None:
+            raise ProjectNotFound("Proyecto no encontrado.")
         return ProjectState.model_validate_json(row[0])
+
+    @contextmanager
+    def _worker_scope(self, project_id: UUID) -> Iterator[None]:
+        """Let trusted runtime ports use their own store for this authorized project."""
+        self.get(project_id)
+        scope = (self.path, str(project_id), str(self.actor.user_id)) if self.actor else None
+        token = _WORKER_PROJECT.set(scope)
+        try:
+            yield
+        finally:
+            _WORKER_PROJECT.reset(token)
 
     @staticmethod
     def _append(db: sqlite3.Connection, state: ProjectState, kind: str, data: JsonData) -> None:
@@ -121,11 +300,16 @@ class SQLiteStore:
         now = datetime.now(UTC)
         state = ProjectState(id=uuid4(), brief=brief, created_at=now, updated_at=now)
         with self._write() as db:
+            owner = self._scope_owner(db)
+            if owner is None:
+                self._require_local(db)
             db.execute(
-                "INSERT INTO projects (id, document) VALUES (?, ?)",
-                (str(state.id), state.model_dump_json()),
+                "INSERT INTO projects (id, document, owner_id) VALUES (?, ?, ?)",
+                (str(state.id), state.model_dump_json(), owner),
             )
             self._append(db, state, "project_created", {})
+            if self.actor:
+                self._audit(db, self.actor.user_id, "project_created", state.id)
         return state
 
     def get(self, project_id: UUID) -> ProjectState:
@@ -134,8 +318,10 @@ class SQLiteStore:
 
     def list_projects(self, *, limit: int = 100) -> list[ProjectState]:
         with closing(self._connect()) as db:
+            owner = self._scope_owner(db)
             rows = db.execute(
-                "SELECT document FROM projects ORDER BY rowid DESC LIMIT ?", (limit,),
+                f"SELECT document FROM projects WHERE {_OWNER_FILTER} ORDER BY rowid DESC LIMIT ?",
+                (owner, owner, limit),
             ).fetchall()
         return [ProjectState.model_validate_json(row[0]) for row in rows]
 
@@ -150,6 +336,34 @@ class SQLiteStore:
         with closing(self._connect()) as db:
             self._get(db, project_id)
             return self._execution_settings(db, project_id)
+
+    @staticmethod
+    def _validation_plan(db: sqlite3.Connection, project_id: UUID) -> JsonData | None:
+        row = db.execute("SELECT document FROM validation_plans WHERE project_id = ?", (str(project_id),)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def get_validation_plan(self, project_id: UUID) -> JsonData | None:
+        with closing(self._connect()) as db:
+            self._get(db, project_id)
+            return self._validation_plan(db, project_id)
+
+    def freeze_validation_plan(self, project_id: UUID, document: JsonData) -> JsonData:
+        with self._write() as db:
+            self._get(db, project_id)
+            db.execute(
+                "INSERT OR IGNORE INTO validation_plans (project_id, document) VALUES (?, ?)",
+                (str(project_id), json.dumps(document, allow_nan=False)),
+            )
+            frozen = self._validation_plan(db, project_id)
+            if frozen is None:
+                raise ProjectConflict("No se pudo fijar el plan de aceptación.")
+            return frozen
+
+    def audit_download(self, project_id: UUID) -> None:
+        if self.actor is not None:
+            with self._write() as db:
+                self._get(db, project_id)
+                self._audit(db, self.actor.user_id, "artifact_downloaded", project_id)
 
     def reserve_execution(self, project_id: UUID, settings: JsonData) -> ProjectState:
         with self._write() as db:
@@ -167,6 +381,8 @@ class SQLiteStore:
                 "INSERT INTO execution_requests (project_id, settings) VALUES (?, ?)",
                 (str(project_id), json.dumps(settings, allow_nan=False)),
             )
+            if self.actor:
+                self._audit(db, self.actor.user_id, "execution_requested", project_id)
             return self._advance(db, state, Stage.QUEUED, "execution_requested", {}, {})
 
     def events(self, project_id: UUID, *, after: int = -1, limit: int = 100) -> list[ProjectEvent]:
@@ -223,6 +439,8 @@ class SQLiteStore:
                 return state
             if state.stage in TERMINAL_STAGES:
                 raise ProjectConflict("El proyecto ya tiene un resultado terminal.")
+            if self.actor:
+                self._audit(db, self.actor.user_id, "project_cancelled", project_id)
             return self._advance(
                 db, state, Stage.CANCELLED, "project_cancelled", {},
                 {"error": Failure(code=ErrorCode.CANCELLED, message="Proyecto cancelado.")},
@@ -231,6 +449,10 @@ class SQLiteStore:
     @contextmanager
     def execution(self, project_id: UUID) -> Iterator[bool]:
         """Serialize workers on the same host without holding a database transaction."""
+        if self.actor is not None or _WORKER_PROJECT.get() is not None:
+            self.get(project_id)
+        else:
+            self.require_local()
         self.lock_dir.mkdir(mode=0o700, exist_ok=True)
         directory = os.open(self.lock_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:

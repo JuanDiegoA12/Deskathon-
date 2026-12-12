@@ -83,10 +83,10 @@ def runtime(tmp_path, request):
         ProbeCase(name="suma con negativo", entrypoint="app.py", args=("-2", "5"), stdout="3\n"),
     ))
 
-    def runner(probes, *, require_security=False):
+    def runner(probes, *, require_security=False, **kwargs):
         return CriterionTestRunner(
             Validator(store, sandbox), store, sandbox, SQLiteStore(database), probes=probes,
-            require_security=require_security,
+            require_security=require_security, **kwargs,
         )
 
     return runner, probe, request, sandbox, workspace
@@ -233,6 +233,62 @@ def test_security_gate_rejects_missing_independent_coverage(runtime):
     assert not result.passed and not result.repairable
     assert next(row.result for row in result.security.controls if row.control_id == "input_boundary") == "not_run"
     assert not sandbox.commands
+
+
+def test_validation_dispatches_file_observation_without_running_a_python_probe(runtime):
+    import json
+
+    from timba.m11_observations import Capability, FileInput, FileOutput, ObservationCase, ObservationEvidence, ObservationRegistry
+
+    runner, probe, request, sandbox, workspace = runtime
+    (workspace / "report.json").write_text('{"total":7}')
+    case = ObservationCase(
+        name="archivo exportado", capability="file-json",
+        input=FileInput(path="report.json", media="json"), expected=FileOutput(value={"total": 7}),
+    )
+    probe = probe.model_copy(update={"cases": (case,)})
+    unavailable = runner((probe,)).test(request)
+    assert not unavailable.passed and not unavailable.repairable
+    assert "capacidad file-json no disponible" in unavailable.checks[0]
+    assert not sandbox.commands
+
+    def observe(request, context):
+        return ObservationEvidence(
+            operation_id=context.operation_id, project_id=context.project_id,
+            artifact_ref=context.artifact_ref, artifact_digest=context.artifact_digest,
+            value=FileOutput(value=json.loads((context.workspace / request.path).read_text())),
+        )
+
+    registry = ObservationRegistry((Capability("file-json", "1", (probe.format,), "file", observe),))
+    result = runner((probe,), observation_registry=registry).test(request)
+    assert result.passed
+    assert "archivo exportado" in result.checks[0]
+    assert len(sandbox.commands) == 1
+
+
+@pytest.mark.parametrize("available", [True, False])
+def test_scans_block_approval_and_only_verified_findings_are_repairable(runtime, available):
+    from timba.scanning import RawScan, ScanBinding, ScannerRegistry
+
+    runner, probe, request, _, _ = runtime
+    bounded = probe.cases[0].model_copy(update={"security_controls": ("input_boundary",)})
+    probe = probe.model_copy(update={"cases": (bounded,)})
+
+    def scan(request):
+        return RawScan(
+            artifact_sha256=request.artifact_sha256, request=request, completed=True, version="1.9.2",
+            output='{"errors":[],"results":[{"test_id":"B602","issue_severity":"HIGH","filename":"app.py","line_number":3}]}',
+        )
+
+    registry = ScannerRegistry({"bandit": ScanBinding(scan=scan if available else None, required=True)})
+    result = runner((probe,), require_security=True, scanner_registry=registry).test(request)
+
+    assert not result.passed
+    assert result.repairable == available
+    bandit = next(scan for scan in result.security.scans if scan.tool == "bandit")
+    assert bandit.artifact_sha256 == result.security.artifact_digests[request.artifact_refs[0]]
+    assert bandit.status == ("failed" if available else "not_run")
+    assert any(("B602 app.py:3" if available else "evidencia") in check for check in result.checks)
 
 
 def test_json_observation_checks_values_and_rejects_duplicate_keys(runtime):

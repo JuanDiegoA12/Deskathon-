@@ -123,9 +123,54 @@ class SecurityEvidence(Contract):
     limitation: Text
 
 
+ScanTool = Literal["bandit", "pip-audit", "gitleaks", "semgrep"]
+ScanSeverity = Literal["low", "medium", "high", "critical"]
+ScanStatus = Literal["passed", "failed", "not_run", "not_applicable"]
+
+
+class ScanFinding(Contract):
+    rule_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,119}$")]
+    severity: ScanSeverity
+    path: Annotated[str, StringConstraints(max_length=180)] | None = None
+    line: Annotated[int, Field(ge=1, le=1_000_000)] | None = None
+
+
+class ScanReport(Contract):
+    tool: ScanTool
+    artifact_ref: Text
+    artifact_sha256: Sha256
+    status: ScanStatus
+    required: StrictBool
+    version: Annotated[str, StringConstraints(max_length=48)] | None = None
+    evidence: Text
+    findings: tuple[ScanFinding, ...] = ()
+
+    @model_validator(mode="after")
+    def consistent_status(self):
+        if bool(self.findings) != (self.status == "failed"):
+            raise ValueError("Solo un escaneo fallido contiene hallazgos.")
+        if self.status in {"passed", "failed"} and self.version is None:
+            raise ValueError("Una ejecución de escáner requiere una versión identificada.")
+        return self
+
+    @property
+    def blocks(self) -> bool:
+        return (self.required and self.status == "not_run") or any(
+            finding.severity in {"high", "critical"} for finding in self.findings
+        )
+
+
 class SecurityReport(Contract):
     controls: tuple[SecurityEvidence, ...]
     artifact_digests: dict[Text, Sha256] = Field(default_factory=dict)
+    scans: tuple[ScanReport, ...] = ()
+
+    @model_serializer(mode="wrap")
+    def omit_absent_scans(self, serialize):
+        data = serialize(self)
+        if not self.scans:
+            data.pop("scans", None)
+        return data
 
 
 class ValidationResult(Contract):

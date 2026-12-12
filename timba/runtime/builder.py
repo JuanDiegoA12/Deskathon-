@@ -14,7 +14,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from timba.contracts import BuildRequest, BuildResponse, Contract, ErrorCode
+from timba.contracts import BuildRequest, BuildResponse, Contract, ErrorCode, RuntimeFailure
 from timba.runtime.artifacts import ArtifactStore, artifact_files, copy_tree, safe_path
 from timba.runtime.core import Operations, failure, has_known_secret, remaining
 from timba.runtime.models import Usage, _zero

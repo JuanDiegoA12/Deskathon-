@@ -50,3 +50,11 @@ La [fábrica M05](timba/m05_runtime.py) une los puertos existentes. Ollama recib
 El Arquitecto recibe referencias y menciones de componentes, funcionalidades y normas de vocabulario cerrado, y declaraciones de licencia reconocidas. Las menciones conservan la distinción entre extracto de búsqueda y fuente leída. La aplicación de una norma y el alcance de una licencia requieren comprobación. Los títulos, enlaces y textos web se conservan en el informe de investigación. El modelo recibe únicamente valores del catálogo para esas señales.
 
 El [verificador por criterio](timba/m05_criteria.py) recupera el blueprint y las referencias candidatas del checkpoint. Después de la validación técnica, compara en el sandbox resultados de casos autorizados por formato e ID estable. El despliegue fija los criterios obligatorios, sus entradas y resultados esperados. Una omisión o un criterio sin cobertura impide aprobar la entrega. El [resolutor ZIP](timba/m05_artifacts.py) sirve solo referencias aceptadas de proyectos completados, vuelve a comprobar aperturas y límites y entrega un adjunto binario.
+
+## Identidad y aceptación extensible
+
+El perfil multiusuario verifica credenciales individuales contra verificadores en SQLite y asocia cada proyecto a un propietario de servidor. Los tokens, oráculos y argumentos privados permanecen fuera de la proyección del diseño y del constructor. Administración local y ejecución de proyectos tienen alcances distintos. El perfil permanece en loopback.
+
+Un proveedor de planes de confianza fija los casos del proyecto antes de construir. La base liga el plan a la revisión del diseño y a las capacidades autorizadas. La ejecución utiliza esa misma política en cada intento. Los contratos de observación aceptan tecnologías distintas; el despliegue aporta la implementación aislada y el validador técnico apropiados. Los escáneres se integran por resultados tipados y asociados a la huella candidata.
+
+Para la demostración, la composición dedicada selecciona un catálogo explícito. Los casos ATS y CSV de duplicados son independientes aunque sean CLI. La rama integrada conserva el análisis de requisitos, la compuerta de diseño y el constructor modular de Juan.

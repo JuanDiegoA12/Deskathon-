@@ -13,11 +13,11 @@
     <header class="panel-heading">
       <div>
         <h2 id="access-heading">Acceso a Timba</h2>
-        <p>Introduce el token que configuraste al iniciar Timba.</p>
+        <p>Introduce el token asignado a tu acceso.</p>
       </div>
     </header>
     <form id="access-form" class="request-form" autocomplete="off">
-      <label for="access-token">Token local</label>
+      <label for="access-token">Token de acceso</label>
       <input id="access-token" type="password" required autofocus maxlength="128" spellcheck="false">
       <div class="form-actions">
         <button class="button button-primary" id="access-submit" type="submit">Acceder</button>
@@ -48,6 +48,8 @@
   <div class="shell">
     <header class="topbar">
       <span id="breadcrumb">Espacio de trabajo</span>
+      <span id="access-identity" hidden></span>
+      <button class="button button-secondary" id="access-lock" type="button" hidden>Cambiar acceso</button>
       <p id="runtime-indicator" class="runtime-indicator" role="status">
         <span class="status-dot" aria-hidden="true"></span>
         <span id="runtime-label">Consultando motor</span>

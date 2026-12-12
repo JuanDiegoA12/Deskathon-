@@ -79,6 +79,10 @@ def test_findings_return_observed_sources_and_design_from_saved_results(tmp_path
         "approach": "build",
         "summary": "Conciliación mediante archivos tabulares.",
         "deliverables": ["Reporte de diferencias"],
+        "acceptance_criteria": [
+            {"id": "AC01", "description": "Conciliar comprobantes", "verification": "Comparar reportes"},
+        ],
+        "security_profile": None,
     }
     assert client.get("/projects").json()[0]["id"] == project_url.split("/")[-1]
     assert client.get(f"{project_url}/findings").json() == findings

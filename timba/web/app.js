@@ -135,9 +135,7 @@ async function fetchLocal(path, { headers, signal, ...options } = {}) {
     headers: { ...headers, ...(sentToken ? { Authorization: `Bearer ${sentToken}` } : {}) }
   });
   if (response.status === 401 && accessToken === sentToken) {
-    accessToken = undefined;
-    const dialog = ui("local-access");
-    if (!dialog.open) dialog.showModal();
+    lockWorkspace();
   }
   return response;
 }
@@ -153,6 +151,18 @@ async function request(path, { method = "GET", body, signal } = {}) {
   return payload;
 }
 
+function lockWorkspace() {
+  accessToken = undefined;
+  stopView();
+  view = null;
+  show("contenido", false);
+  text("access-identity", "");
+  show("access-identity", false);
+  show("access-lock", false);
+  const dialog = ui("local-access");
+  if (!dialog.open) dialog.showModal();
+}
+
 async function unlockWorkspace(event) {
   event.preventDefault();
   const submit = ui("access-submit");
@@ -160,7 +170,7 @@ async function unlockWorkspace(event) {
   const token = input.value.trim();
   if (submit.disabled) return;
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) {
-    feedback("access-feedback", "Revisa el token que configuraste al iniciar Timba.", "error");
+    feedback("access-feedback", "Revisa tu token de acceso.", "error");
     input.focus();
     return;
   }
@@ -168,7 +178,11 @@ async function unlockWorkspace(event) {
   submit.disabled = true;
   feedback("access-feedback", "");
   try {
-    await request("/runtime");
+    const identity = await request("/identity");
+    text("access-identity", identity.profile === "multiuser" ? identity.name : "Acceso local");
+    show("access-identity", true);
+    show("access-lock", true);
+    show("contenido", true);
     ui("local-access").close();
     stopView();
     view = null;
@@ -646,6 +660,24 @@ function publicSourceLink(source) {
   }
 }
 
+const securityStatuses = new Map([
+  ["passed", "Aprobado"], ["failed", "Hallazgo"], ["not_run", "Sin comprobar"],
+  ["not_applicable", "No aplica"]
+]);
+
+function appendSecurity(groups, security) {
+  const controls = security?.controls ?? [];
+  const checks = controls.filter(control => control.applicable).map(control =>
+    `${control.control_id} · ${securityStatuses.get(control.result) || "Sin estado"} · ${control.evidence} ${control.limitation}`
+  );
+  if (checks.length) groups.push(resultGroup("Evidencia de seguridad", resultList(checks)));
+  const scans = (security?.scans ?? []).flatMap(scan => [
+    `${scan.tool} · ${securityStatuses.get(scan.status) || "Sin estado"} · ${scan.evidence}`,
+    ...scan.findings.map(finding => `${finding.rule_id} · ${finding.severity}${finding.path ? " · " + finding.path : ""}`)
+  ]);
+  if (scans.length) groups.push(resultGroup("Escáneres y hallazgos", resultList(scans)));
+}
+
 function renderFindings(findings) {
   const groups = [];
   if (findings.missing_information.length) {
@@ -668,10 +700,21 @@ function renderFindings(findings) {
     const decision = [formatNames.get(format), approachNames.get(approach)].filter(Boolean).join(" · ");
     groups.push(resultGroup("Solución propuesta", node("p", "result-copy", decision),
       node("p", "result-copy", summary), resultList(deliverables)));
+    const controls = findings.design.security_profile?.controls ?? [];
+    if (controls.length) {
+      groups.push(resultGroup("Requisitos de seguridad", resultList(controls.map(control => control.requirement))));
+    }
+    const criteria = findings.design.acceptance_criteria ?? [];
+    if (criteria.length) {
+      groups.push(resultGroup("Criterios públicos de aceptación", resultList(
+        criteria.map(criterion => `${criterion.id} · ${criterion.description} · ${criterion.verification}`)
+      )));
+    }
   }
   if (findings.validation_checks.length) {
     groups.push(resultGroup("Comprobaciones registradas", resultList(findings.validation_checks)));
   }
+  appendSecurity(groups, {...findings.security, scans: findings.scans ?? findings.security?.scans});
   ui("findings-result").replaceChildren(...groups);
   show("findings-panel", groups.length > 0);
 }
@@ -751,6 +794,7 @@ function renderDelivery(delivery, current) {
     resultGroup("Criterios de aceptación", criteria.childElementCount ? criteria : node("p", "empty", "No hay criterios registrados.")),
     resultGroup("Comprobaciones", checks.childElementCount ? checks : node("p", "empty", "No hay comprobaciones registradas."))
   );
+  appendSecurity(groups, delivery.security);
   content.replaceChildren(...groups);
 }
 
@@ -945,6 +989,7 @@ for (const button of document.querySelectorAll("[data-example]")) {
 
 ui("local-access").addEventListener("cancel", event => event.preventDefault());
 ui("access-form").addEventListener("submit", unlockWorkspace);
+ui("access-lock").addEventListener("click", lockWorkspace);
 ui("brief-form").addEventListener("submit", saveBrief);
 ui("execution-form").addEventListener("submit", event => {
   event.preventDefault();

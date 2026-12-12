@@ -162,3 +162,15 @@ Si el cliente ofrece subagentes genéricos pero el rol no aparece, pide al agent
 [Guía de subagentes](https://learn.chatgpt.com/docs/agent-configuration/subagents) · [Referencia de configuración](https://learn.chatgpt.com/docs/config-file/config-reference)
 
 Las cinco Skills activas usan el prefijo `timba-`. Las ocho Skills anteriores se conservan en `.agents/retired-skills/` fuera del directorio de descubrimiento.
+
+## Usuarios individuales en loopback
+
+Usa una base dedicada. `TIMBA_PROFILE=local` conserva el acceso de M10 con `TIMBA_API_TOKEN`. Para activar el perfil multiusuario, crea una identidad administrativa local.
+
+```bash
+export TIMBA_PROFILE=multiuser
+export TIMBA_DB="$PWD/timba-multiuser.sqlite3"
+python -m timba bootstrap-admin administrador
+```
+
+Guarda la credencial emitida en un lugar privado. Para gestionar cuentas, configura `TIMBA_USER_TOKEN` en la terminal administrativa sin exponer su contenido. Usa `identity-create <nombre>`, `identity-rotate <uuid>` o `identity-revoke <uuid>`. En una base migrada, revisa `legacy-list` y usa `assign-legacy <proyecto> <propietario>` para cada asignación expresa. Arranca la API con los límites del perfil local y entra con la credencial individual. Para el primer ensayo real, sigue el [procedimiento de integración](docs/DEMO.md#primera-demostración-integrada).

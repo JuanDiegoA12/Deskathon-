@@ -38,6 +38,7 @@ class RuntimeAvailabilityError(ValueError):
         "runtime_unconfigured": "Configura TIMBA_RUNTIME_FACTORY y reinicia Timba.",
         "runtime_load_failed": "Timba no pudo cargar la configuración del runtime. Revisa el despliegue con el operador.",
         "deployment_missing": "Configura TIMBA_M05_DEPLOYMENT con los componentes de confianza de Juan.",
+        "final_probes_missing": "Configura TIMBA_FINAL_PROBES_FACTORY con el catálogo autorizado para esta demostración.",
         "deployment_invalid": "Revisa el módulo de despliegue, el ejecutor aislado, el comprobador de precio cero y las sondas.",
         "configuration_invalid": "Revisa las variables TIMBA_M05, los plazos de inferencia y el directorio de artefactos.",
         "model_config_invalid": "Revisa la configuración del adaptador local de Ollama.",
