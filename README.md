@@ -1,6 +1,8 @@
 # Timba y Desarrollo · Deskathon 2026
 
-Timba convierte solicitudes escritas en lenguaje cotidiano en herramientas para tareas de tributación, contabilidad y auditoría. El equipo de la hackatón está formado por Matu (`mateocumbe-jpg`) y Juan (`JuanDiegoA12`). **Timba y Desarrollo** es el nombre del proyecto.
+Timba convierte solicitudes escritas en lenguaje cotidiano en herramientas para tareas de tributación, contabilidad y auditoría.
+
+**Aclaración sobre los contribuyentes.** El proyecto tiene dos integrantes: Matu (`mateocumbe-jpg`) y Juan (`JuanDiegoA12`). La cuenta `@timba` apareció por error entre los contribuyentes debido a una atribución accidental. Esa persona no participó en el desarrollo. **Timba** es el nombre de la aplicación.
 
 ## Descargar Timba
 
