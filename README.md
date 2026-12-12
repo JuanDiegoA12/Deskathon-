@@ -2,6 +2,26 @@
 
 El objetivo del equipo es entregar una fábrica autónoma multiagente funcional para la hackatón.
 
+## Entrar a Timba con el instalador
+
+1. Abre **Timba** desde el menú de aplicaciones de Linux o desde **Inicio → Timba** en Windows. En el primer arranque, espera a que termine la preparación.
+2. Timba genera el token de este arranque y abre una ventana titulada **Copia tu clave de acceso y pégala en Timba**. Selecciona la clave completa y cópiala.
+3. En el navegador que se abre dentro del escritorio de Timba, pega la clave en **Acceso a Timba** y entra. En cada nuevo arranque usa la clave que aparezca en esa sesión.
+
+También puedes iniciar la aplicación instalada desde una terminal. En Linux ejecuta:
+
+```bash
+timba-portable
+```
+
+En Windows de 64 bits, desde PowerShell y con la ruta de instalación predeterminada:
+
+```powershell
+& "$env:ProgramW6432\Timba\Timba.exe"
+```
+
+Consulta los requisitos y el paquete de tu sistema en la [guía de instalación](packaging/portable/README.md).
+
 ## Puesta en marcha
 
 Requiere Python 3.11 o superior y un entorno POSIX (Linux o macOS). El almacenamiento SQLite y sus bloqueos de ejecución se usan en el mismo equipo, sobre un volumen local.
@@ -15,13 +35,30 @@ python -m pytest -q
 
 ## Interfaz y API local
 
+Desde la raíz del repositorio, con el entorno Python del apartado anterior activado, genera primero la clave para tu sesión de desarrollo. Ejecuta estos comandos en una terminal privada y copia el token que aparece:
+
 ```bash
-read -rsp 'Token local de Timba: ' TIMBA_API_TOKEN
+TIMBA_API_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 export TIMBA_API_TOKEN
-TIMBA_DB=timba.sqlite3 python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1 --no-proxy-headers --limit-concurrency 16
+printf '%s\n' "$TIMBA_API_TOKEN"
 ```
 
-Configura un token aleatorio de 32–128 caracteres URL-safe, por ejemplo generado con `secrets.token_urlsafe(32)` en un entorno privado. Abre `http://127.0.0.1:8000/` e introdúcelo cuando la interfaz lo solicite. Guarda la solicitud, revisa los recursos y permisos, e inicia la ejecución cuando haya un runtime disponible. La biblioteca conserva proyectos y entregas validadas. Reutilizar una solicitud crea otro proyecto sin copiar sus permisos.
+Inicia Timba en **esa misma terminal** y déjala abierta mientras uses la aplicación:
+
+```bash
+TIMBA_PROFILE=local TIMBA_DB=timba.sqlite3 python -m uvicorn timba.api:create_default_app --factory --host 127.0.0.1 --port 8000 --no-proxy-headers --limit-concurrency 16
+```
+
+Abre [Timba en este equipo](http://127.0.0.1:8000/), pega el token y entra. Pulsa Ctrl+C en la terminal cuando quieras detener el servidor. Este comando abre la interfaz y la API local. Para arrancar **la demo completa en un equipo Fedora ya preparado**, cierra antes el servidor de desarrollo con Ctrl+C. Desde la raíz del repositorio, con la imagen de sandbox aprobada y los servicios instalados, ejecuta:
+
+```bash
+TIMBA_M05_DOCKER_IMAGE="$(docker --context "${TIMBA_DOCKER_CONTEXT:-rootless}" image inspect \
+  --format '{{.Id}}' timba-sandbox:local)" bash scripts/demo_fase6.sh
+```
+
+Cuando veas **Preflight aprobado**, abre el archivo privado `token` cuya ruta aparece en la terminal. Copia la clave de ese arranque y pégala en la pantalla de acceso. [Preparación y comprobaciones de la demo](docs/DEMO.md#arranque-en-fedora).
+
+Guarda la solicitud, revisa los recursos y permisos, e inicia la ejecución cuando haya un runtime disponible. La biblioteca conserva proyectos y entregas validadas. Reutilizar una solicitud crea otro proyecto sin copiar sus permisos.
 
 | Método y ruta | Operación |
 | --- | --- |
